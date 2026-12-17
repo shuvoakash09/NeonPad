@@ -12,8 +12,13 @@ object MoveCatalog {
     const val BTN_A = 0x0001; const val BTN_B = 0x0002; const val BTN_C = 0x0008; const val BTN_D = 0x0010
     const val BTN_X = 0x0008; const val BTN_Y = 0x0010; const val BTN_L1 = 0x0040; const val BTN_R1 = 0x0080
     const val BTN_L2 = 0x0100; const val BTN_R2 = 0x0200
-    const val BTN_SELECT = 0x0440
-    const val BTN_START = 0x0880
+    const val BTN_COIN = 0x0400
+    const val BTN_START = 0x0800
+    const val BTN_L3 = 0x2000
+    const val BTN_R3 = 0x4000
+    const val KEY_SPACE = 0x2C
+    const val KEY_F2 = 0x3B
+    const val KEY_F4 = 0x3D
 
     private val k2k2 = listOf("KYO","IOR","K-99","KUL","ANG","MAI","TER","RYO","ROB","YUR","ATH","KEN","BAO","KIM","CHO","CHA","BEN","DAI","GOR","LEO","RAL","CLK","WHP","VAN","RAM","SET","CHR","SHR","YSH","O-CH","O-SH","O-YS","MRY","YAM","BIL","RUG","O-RU","GEE","KRA","MRB","MAX","TAK","HIN","JHN")
     val games = listOf(

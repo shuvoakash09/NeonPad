@@ -9,7 +9,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Binder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import java.util.concurrent.Executors
 
 class BluetoothHidService : Service() {
@@ -18,6 +20,7 @@ class BluetoothHidService : Service() {
 
     private val binder = LocalBinder()
     private val executor = Executors.newSingleThreadExecutor()
+    private val svcHandler = Handler(Looper.getMainLooper())
     private var btAdapter: BluetoothAdapter? = null
     private var hidDevice: BluetoothHidDevice? = null
     private var hostDevice: BluetoothDevice? = null
@@ -27,9 +30,9 @@ class BluetoothHidService : Service() {
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     companion object {
-        const val PREFS_NAME = "tv_gamepad_prefs_v9"
+        const val PREFS_NAME = "tv_gamepad_prefs_v11"
         private const val KEY_LAST_BT = "last_bt_addr"
-        private const val NOTIF_ID = 7091
+        private const val NOTIF_ID = 7111
         private const val CH_ID = "tv_gamepad_hid"
 
         val HID_REPORT_DESC = byteArrayOf(
@@ -51,6 +54,16 @@ class BluetoothHidService : Service() {
             0x85.toByte(), 0x02.toByte(), 0x15.toByte(), 0x00.toByte(), 0x26.toByte(), 0x9C.toByte(),
             0x02.toByte(), 0x19.toByte(), 0x00.toByte(), 0x2A.toByte(), 0x9C.toByte(), 0x02.toByte(),
             0x75.toByte(), 0x10.toByte(), 0x95.toByte(), 0x01.toByte(), 0x81.toByte(), 0x00.toByte(),
+            0xC0.toByte(),
+            0x05.toByte(), 0x01.toByte(), 0x09.toByte(), 0x06.toByte(), 0xA1.toByte(), 0x01.toByte(),
+            0x85.toByte(), 0x03.toByte(),
+            0x05.toByte(), 0x07.toByte(), 0x19.toByte(), 0xE0.toByte(), 0x29.toByte(), 0xE7.toByte(),
+            0x15.toByte(), 0x00.toByte(), 0x25.toByte(), 0x01.toByte(), 0x75.toByte(), 0x01.toByte(),
+            0x95.toByte(), 0x08.toByte(), 0x81.toByte(), 0x02.toByte(),
+            0x95.toByte(), 0x01.toByte(), 0x75.toByte(), 0x08.toByte(), 0x81.toByte(), 0x01.toByte(),
+            0x95.toByte(), 0x06.toByte(), 0x75.toByte(), 0x08.toByte(), 0x15.toByte(), 0x00.toByte(),
+            0x25.toByte(), 0x65.toByte(), 0x05.toByte(), 0x07.toByte(), 0x19.toByte(), 0x00.toByte(),
+            0x29.toByte(), 0x65.toByte(), 0x81.toByte(), 0x00.toByte(),
             0xC0.toByte()
         )
     }
@@ -97,10 +110,7 @@ class BluetoothHidService : Service() {
     @SuppressLint("MissingPermission")
     fun startDiscovery(): Boolean {
         val adapter = getAdapter() ?: return false
-        return try {
-            if (adapter.isDiscovering) adapter.cancelDiscovery()
-            adapter.startDiscovery()
-        } catch (_: SecurityException) { false }
+        return try { if (adapter.isDiscovering) adapter.cancelDiscovery(); adapter.startDiscovery() } catch (_: SecurityException) { false }
     }
 
     @SuppressLint("MissingPermission")
@@ -151,17 +161,34 @@ class BluetoothHidService : Service() {
         try { hid.sendReport(dev, 1, rep) } catch (_: SecurityException) {}
     }
 
-    fun sendNeutralAll() {
-        sendGamepadReport(0, 8, 0, 0, 0)
-        sendConsumerBack(false)
-    }
-
     @SuppressLint("MissingPermission")
-    fun sendConsumerBack(pressed: Boolean) { sendGamepad(if (pressed) 0x0002 else 0, 8, 0, 0);
+    fun sendConsumerBack(pressed: Boolean) {
         if (!hasBtPermissions() || connState != ConnState.CONNECTED) return
         val hid = hidDevice ?: return; val dev = hostDevice ?: return
         val rep = if (pressed) byteArrayOf(0x24.toByte(), 0x02.toByte()) else byteArrayOf(0x00.toByte(), 0x00.toByte())
         try { hid.sendReport(dev, 2, rep) } catch (_: SecurityException) {}
+    }
+
+    @SuppressLint("MissingPermission")
+    fun sendKeyboardKey(keyCode: Int) {
+        if (!hasBtPermissions() || connState != ConnState.CONNECTED) return
+        val hid = hidDevice ?: return; val dev = hostDevice ?: return
+        val rep = byteArrayOf(
+            0x00.toByte(), 0x00.toByte(), (keyCode and 0xFF).toByte(),
+            0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte()
+        )
+        try { hid.sendReport(dev, 3, rep) } catch (_: SecurityException) {}
+    }
+
+    fun sendKeyboardPulse(keyCode: Int, holdMs: Long = 80L) {
+        sendKeyboardKey(keyCode)
+        svcHandler.postDelayed({ sendKeyboardKey(0x00) }, holdMs)
+    }
+
+    fun sendNeutralAll() {
+        sendGamepadReport(0, 8, 0, 0, 0)
+        sendConsumerBack(false)
+        sendKeyboardKey(0x00)
     }
 
     fun shutdownAndExit() {
@@ -195,7 +222,7 @@ class BluetoothHidService : Service() {
     private fun registerHidApp() {
         if (!hasBtPermissions()) return
         val hid = hidDevice ?: return
-        val sdp = BluetoothHidDeviceAppSdpSettings("TV GAMEPAD", "Wireless Gamepad", "TV GAMEPAD", BluetoothHidDevice.SUBCLASS2_GAMEPAD, HID_REPORT_DESC)
+        val sdp = BluetoothHidDeviceAppSdpSettings("TV GAMEPAD", "Composite Gamepad & Hotkeys", "TV GAMEPAD", BluetoothHidDevice.SUBCLASS2_GAMEPAD, HID_REPORT_DESC)
         try { hid.registerApp(sdp, null, null, executor, hidCallback) } catch (_: SecurityException) {}
     }
 
