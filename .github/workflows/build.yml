@@ -26,7 +26,9 @@ jobs:
 
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-
+      - name: Run update_app.py
+        run: python3 update_app.py
+        
       - name: Build debug APK
         run: gradle assembleDebug --stacktrace
 
