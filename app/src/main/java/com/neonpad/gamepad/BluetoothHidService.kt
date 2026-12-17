@@ -1,402 +1,200 @@
 package com.neonpad.gamepad
 
 import android.Manifest
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothHidDevice
-import android.bluetooth.BluetoothHidDeviceAppSdpSettings
-import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
-import android.content.BroadcastReceiver
+import android.annotation.SuppressLint
+import android.app.*
+import android.bluetooth.*
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
-import android.content.pm.ServiceInfo
-import android.graphics.drawable.Icon
+import android.os.Binder
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
-import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
-import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
-/**
- * Runs the Bluetooth HID Device profile inside a connectedDevice foreground service so the connection
- * survives calls, app switches and Android 14/15 background restrictions.
- */
 class BluetoothHidService : Service() {
+    enum class ConnState { DISCONNECTED, CONNECTING, CONNECTED }
+    inner class LocalBinder : Binder() { fun getService(): BluetoothHidService = this@BluetoothHidService }
+
+    private val binder = LocalBinder()
+    private val executor = Executors.newSingleThreadExecutor()
+    private var btAdapter: BluetoothAdapter? = null
+    private var hidDevice: BluetoothHidDevice? = null
+    private var hostDevice: BluetoothDevice? = null
+    private var isAppRegistered = false
+    private var connState = ConnState.DISCONNECTED
+    private var stateListener: ((ConnState, String?) -> Unit)? = null
+    private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     companion object {
-        const val DEVICE_NAME = "NeonPad"
-        const val ACTION_STOP = "com.neonpad.gamepad.STOP"
-        private const val CHANNEL_ID = "neonpad_hid"
-        private const val NOTIF_ID = 1
-        private const val SUBCLASS_GAMEPAD: Byte = 0x02
+        const val PREFS_NAME = "tv_gamepad_prefs_v7"
+        private const val KEY_LAST_BT = "last_bt_addr"
+        private const val NOTIF_ID = 7071
+        private const val CH_ID = "tv_gamepad_hid"
 
-        @Volatile
-        var instance: BluetoothHidService? = null
+        val HID_REPORT_DESC = byteArrayOf(
+            0x05.toByte(), 0x01.toByte(), 0x09.toByte(), 0x05.toByte(), 0xA1.toByte(), 0x01.toByte(),
+            0x85.toByte(), 0x01.toByte(),
+            0x05.toByte(), 0x09.toByte(), 0x19.toByte(), 0x01.toByte(), 0x29.toByte(), 0x10.toByte(),
+            0x15.toByte(), 0x00.toByte(), 0x25.toByte(), 0x01.toByte(), 0x75.toByte(), 0x01.toByte(),
+            0x95.toByte(), 0x10.toByte(), 0x81.toByte(), 0x02.toByte(),
+            0x05.toByte(), 0x01.toByte(), 0x09.toByte(), 0x39.toByte(), 0x15.toByte(), 0x00.toByte(),
+            0x25.toByte(), 0x07.toByte(), 0x35.toByte(), 0x00.toByte(), 0x46.toByte(), 0x3B.toByte(),
+            0x01.toByte(), 0x65.toByte(), 0x14.toByte(), 0x75.toByte(), 0x04.toByte(), 0x95.toByte(),
+            0x01.toByte(), 0x81.toByte(), 0x42.toByte(), 0x75.toByte(), 0x04.toByte(), 0x95.toByte(),
+            0x01.toByte(), 0x81.toByte(), 0x03.toByte(),
+            0x05.toByte(), 0x01.toByte(), 0x09.toByte(), 0x30.toByte(), 0x09.toByte(), 0x31.toByte(),
+            0x15.toByte(), 0x81.toByte(), 0x25.toByte(), 0x7F.toByte(), 0x75.toByte(), 0x08.toByte(),
+            0x95.toByte(), 0x02.toByte(), 0x81.toByte(), 0x02.toByte(), 0xC0.toByte(),
+            0x05.toByte(), 0x0C.toByte(), 0x09.toByte(), 0x01.toByte(), 0xA1.toByte(), 0x01.toByte(),
+            0x85.toByte(), 0x02.toByte(), 0x15.toByte(), 0x00.toByte(), 0x26.toByte(), 0xFF.toByte(),
+            0x03.toByte(), 0x19.toByte(), 0x00.toByte(), 0x2A.toByte(), 0xFF.toByte(), 0x03.toByte(),
+            0x75.toByte(), 0x10.toByte(), 0x95.toByte(), 0x01.toByte(), 0x81.toByte(), 0x00.toByte(), 0xC0.toByte()
+        )
     }
 
-    private val main = Handler(Looper.getMainLooper())
-    private val exec = Executor { r -> main.post(r) }
-    private lateinit var prefs: Prefs
+    override fun onCreate() { super.onCreate(); startNotif(); initBluetooth() }
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int { if (hidDevice == null) initBluetooth(); return START_NOT_STICKY }
+    override fun onBind(intent: Intent?): IBinder = binder
+    override fun onTaskRemoved(rootIntent: Intent?) { shutdownAndExit(); super.onTaskRemoved(rootIntent) }
+    override fun onDestroy() { cleanupHid(); super.onDestroy() }
 
-    private var adapter: BluetoothAdapter? = null
-    private var hid: BluetoothHidDevice? = null
-    private var registered = false
-    private var proxyRequested = false
-    private var receiverRegistered = false
+    fun setStateListener(l: ((ConnState, String?) -> Unit)?) { stateListener = l; l?.invoke(connState, safeName(hostDevice)) }
+    fun getConnectionState() = connState
+    fun getConnectedDeviceName() = safeName(hostDevice)
+    fun getLastDeviceAddress(): String? = prefs.getString(KEY_LAST_BT, null)
 
-    @Volatile
-    private var host: BluetoothDevice? = null
+    fun hasBtPermissions(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
+    } else true
 
-    private val watchdog = Runnable {
-        if (hid == null) {
-            st(HidState.UNSUPPORTED, "Bluetooth HID profile is not available on this firmware / ROM")
-        }
+    fun initBluetooth() {
+        if (!hasBtPermissions()) return
+        val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return
+        btAdapter = adapter
+        if (!adapter.isEnabled || hidDevice != null) return
+        try { adapter.getProfileProxy(this, profileListener, BluetoothProfile.HID_DEVICE) } catch (_: SecurityException) {}
     }
 
-    private val sink = object : GamepadEngine.Sink {
-        override fun send(report: ByteArray): Boolean {
-            val h = hid ?: return false
-            val d = host ?: return false
-            return try {
-                h.sendReport(d, HidDescriptor.REPORT_ID, report)
-            } catch (e: Throwable) {
-                false
-            }
-        }
+    @SuppressLint("MissingPermission")
+    fun getPairedDevices(): List<BluetoothDevice> {
+        if (!hasBtPermissions()) return emptyList()
+        val adapter = btAdapter ?: (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return emptyList()
+        return try { adapter.bondedDevices?.toList() ?: emptyList() } catch (_: SecurityException) { emptyList() }
     }
 
-    private val btReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
-            when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
-                BluetoothAdapter.STATE_ON -> if (hid == null && !proxyRequested) setup()
-                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
-                    teardown()
-                    st(HidState.BT_OFF, "Bluetooth is off - turn it on")
-                }
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------ lifecycle
-
-    override fun onCreate() {
-        super.onCreate()
-        instance = this
-        prefs = Prefs(this)
-        createChannel()
-        GamepadEngine.sink = sink
-        try {
-            ContextCompat.registerReceiver(
-                this, btReceiver, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
-            receiverRegistered = true
-        } catch (e: Throwable) {
-            receiverRegistered = false
-        }
-    }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        try {
-            ServiceCompat.startForeground(
-                this, NOTIF_ID, buildNotification(),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
-        } catch (e: Throwable) {
-            st(HidState.ERROR, "Foreground service blocked: ${e.message}")
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        if (hid == null && !proxyRequested) setup()
-        return START_NOT_STICKY
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onDestroy() {
-        main.removeCallbacksAndMessages(null)
-        teardown()
-        restoreName()
-        if (receiverRegistered) {
-            try {
-                unregisterReceiver(btReceiver)
-            } catch (e: Throwable) {
-            }
-        }
-        GamepadEngine.releaseAll()
-        GamepadEngine.sink = null
-        instance = null
-        HidStatus.set(HidState.STOPPED, "Service stopped - tap the LED to start again")
-        super.onDestroy()
-    }
-
-    // ------------------------------------------------------------------ setup / teardown
-
-    private fun hasConnectPermission(): Boolean =
-        Build.VERSION.SDK_INT < 31 ||
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-
-    private fun setup() {
-        val bm = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val ad = bm?.adapter
-        adapter = ad
-        if (ad == null) {
-            st(HidState.UNSUPPORTED, "This device has no Bluetooth")
-            return
-        }
-        if (!hasConnectPermission()) {
-            st(HidState.NO_PERMISSION, "Bluetooth permission needed")
-            return
-        }
-        if (!ad.isEnabled) {
-            st(HidState.BT_OFF, "Bluetooth is off - turn it on")
-            return
-        }
-        st(HidState.STARTING, "Starting Bluetooth HID...")
-        applyName(ad)
-        val ok = try {
-            ad.getProfileProxy(this, profileListener, BluetoothProfile.HID_DEVICE)
-        } catch (e: Throwable) {
-            false
-        }
-        proxyRequested = ok
-        if (!ok) {
-            st(HidState.UNSUPPORTED, "Bluetooth HID Device is not supported by this firmware")
-            return
-        }
-        main.removeCallbacks(watchdog)
-        main.postDelayed(watchdog, 6000)
-    }
-
-    private fun teardown() {
-        main.removeCallbacks(watchdog)
-        val h = hid
-        try {
-            if (h != null) {
-                host?.let { h.disconnect(it) }
-                h.unregisterApp()
-            }
-        } catch (e: Throwable) {
-        }
-        try {
-            if (h != null) adapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, h)
-        } catch (e: Throwable) {
-        }
-        hid = null
-        registered = false
-        proxyRequested = false
-        host = null
-    }
-
-    /** Clears stale HID registrations and registers cleanly again (use after the TV restarted). */
-    fun resetHid() {
-        main.removeCallbacksAndMessages(null)
-        teardown()
-        st(HidState.STARTING, "Resetting Bluetooth HID...")
-        main.postDelayed({ setup() }, 900)
-    }
-
-    fun reconnectLastHost(): Boolean {
-        val h = hid
-        val a = adapter
-        val addr = prefs.lastHost
-        if (h == null || a == null || addr == null || !registered || host != null) return false
+    @SuppressLint("MissingPermission")
+    fun connectToDevice(device: BluetoothDevice): Boolean {
+        if (!hasBtPermissions()) return false
+        val hid = hidDevice ?: run { initBluetooth(); return false }
+        if (!isAppRegistered) registerHidApp()
         return try {
-            h.connect(a.getRemoteDevice(addr))
-        } catch (e: Throwable) {
-            false
-        }
+            hostDevice = device; connState = ConnState.CONNECTING; notifyState()
+            hid.connect(device)
+        } catch (_: SecurityException) { connState = ConnState.DISCONNECTED; notifyState(); false }
     }
 
-    fun disconnectHost() {
-        val d = host ?: return
-        try {
-            hid?.disconnect(d)
-        } catch (e: Throwable) {
-        }
+    fun reconnectLastDevice(): Boolean {
+        val addr = getLastDeviceAddress() ?: return false
+        val dev = getPairedDevices().firstOrNull { it.address == addr } ?: return false
+        return connectToDevice(dev)
     }
 
-    // ------------------------------------------------------------------ adapter name
-
-    private fun applyName(a: BluetoothAdapter) {
-        try {
-            val cur = a.name
-            if (cur != DEVICE_NAME) {
-                prefs.origBtName = cur
-                a.name = DEVICE_NAME
-            }
-        } catch (e: Throwable) {
-        }
+    @SuppressLint("MissingPermission")
+    fun disconnectCurrent() {
+        if (!hasBtPermissions()) return
+        sendNeutralReport()
+        val hid = hidDevice; val dev = hostDevice
+        if (hid != null && dev != null) try { hid.disconnect(dev) } catch (_: SecurityException) {}
+        hostDevice = null; connState = ConnState.DISCONNECTED; notifyState()
     }
 
-    private fun restoreName() {
-        try {
-            val orig = prefs.origBtName
-            val a = adapter
-            if (orig != null && a != null && a.isEnabled) {
-                a.name = orig
-                prefs.origBtName = null
-            }
-        } catch (e: Throwable) {
-        }
+    @SuppressLint("MissingPermission")
+    fun sendGamepadReport(buttons: Int, hat: Int = 8, x: Int = 0, y: Int = 0) {
+        if (!hasBtPermissions() || connState != ConnState.CONNECTED) return
+        val hid = hidDevice ?: return; val dev = hostDevice ?: return
+        val rep = byteArrayOf(
+            (buttons and 0xFF).toByte(), ((buttons ushr 8) and 0xFF).toByte(),
+            (hat and 0x0F).toByte(), x.coerceIn(-127, 127).toByte(), y.coerceIn(-127, 127).toByte()
+        )
+        try { hid.sendReport(dev, 1, rep) } catch (_: SecurityException) {}
     }
 
-    // ------------------------------------------------------------------ HID callbacks
+    fun sendNeutralReport() = sendGamepadReport(0, 8, 0, 0)
+
+    @SuppressLint("MissingPermission")
+    fun sendConsumerBack(pressed: Boolean) {
+        if (!hasBtPermissions() || connState != ConnState.CONNECTED) return
+        val hid = hidDevice ?: return; val dev = hostDevice ?: return
+        val rep = if (pressed) byteArrayOf(0x24.toByte(), 0x02.toByte()) else byteArrayOf(0x00.toByte(), 0x00.toByte())
+        try { hid.sendReport(dev, 2, rep) } catch (_: SecurityException) {}
+    }
+
+    fun shutdownAndExit() {
+        cleanupHid()
+        try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
+        stopSelf()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun cleanupHid() {
+        if (hasBtPermissions()) {
+            sendNeutralReport()
+            val hid = hidDevice; val dev = hostDevice
+            if (hid != null && dev != null) try { hid.disconnect(dev) } catch (_: Exception) {}
+            if (hid != null && isAppRegistered) try { hid.unregisterApp() } catch (_: Exception) {}
+            try { if (hid != null) btAdapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, hid) } catch (_: Exception) {}
+        }
+        isAppRegistered = false; hidDevice = null; hostDevice = null; connState = ConnState.DISCONNECTED; notifyState()
+    }
+
+    private fun startNotif() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(NotificationChannel(CH_ID, "TV GAMEPAD HID", NotificationManager.IMPORTANCE_LOW))
+        val n = Notification.Builder(this, CH_ID).setContentTitle("TV GAMEPAD")
+            .setContentText("Bluetooth HID Active").setSmallIcon(R.drawable.ic_bt_notif).setOngoing(true).build()
+        try { startForeground(NOTIF_ID, n) } catch (_: Exception) {}
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerHidApp() {
+        if (!hasBtPermissions()) return
+        val hid = hidDevice ?: return
+        val sdp = BluetoothHidDeviceAppSdpSettings("TV GAMEPAD", "Wireless Gamepad", "TV GAMEPAD", BluetoothHidDevice.SUBCLASS2_GAMEPAD, HID_REPORT_DESC)
+        try { hid.registerApp(sdp, null, null, executor, hidCallback) } catch (_: SecurityException) {}
+    }
 
     private val profileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
-            if (profile != BluetoothProfile.HID_DEVICE || proxy == null) return
-            main.removeCallbacks(watchdog)
-            hid = proxy as BluetoothHidDevice
-            registerHidApp()
+            if (profile == BluetoothProfile.HID_DEVICE && proxy is BluetoothHidDevice) { hidDevice = proxy; registerHidApp() }
         }
-
         override fun onServiceDisconnected(profile: Int) {
-            if (profile != BluetoothProfile.HID_DEVICE) return
-            hid = null
-            registered = false
-            host = null
-            proxyRequested = false
-            st(HidState.ERROR, "Bluetooth HID service disconnected")
-        }
-    }
-
-    private fun registerHidApp() {
-        val h = hid ?: return
-        try {
-            val sdp = BluetoothHidDeviceAppSdpSettings(
-                DEVICE_NAME, "NeonPad Android Gamepad", "NeonPad", SUBCLASS_GAMEPAD, HidDescriptor.BYTES
-            )
-            val ok = h.registerApp(sdp, null, null, exec, hidCallback)
-            if (!ok) {
-                st(HidState.ERROR, "HID registration failed - another HID app may be active. Tap Reset in Settings.")
-            }
-        } catch (e: Throwable) {
-            st(HidState.ERROR, "HID registration error: ${e.message}")
+            if (profile == BluetoothProfile.HID_DEVICE) { hidDevice = null; isAppRegistered = false; connState = ConnState.DISCONNECTED; notifyState() }
         }
     }
 
     private val hidCallback = object : BluetoothHidDevice.Callback() {
-
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
-            this@BluetoothHidService.registered = registered
-            if (!registered) {
-                if (HidStatus.state != HidState.STOPPED) st(HidState.STARTING, "HID unregistered")
-                return
-            }
-            st(HidState.READY, "Ready - pair '$DEVICE_NAME' from your TV")
-            try {
-                val connected = hid?.getDevicesMatchingConnectionStates(intArrayOf(BluetoothProfile.STATE_CONNECTED))
-                if (!connected.isNullOrEmpty()) {
-                    onConnected(connected[0])
-                    return
-                }
-            } catch (e: Throwable) {
-            }
-            if (prefs.autoConnect) reconnectLastHost()
+            isAppRegistered = registered; if (registered && pluggedDevice != null) hostDevice = pluggedDevice
         }
-
+        @SuppressLint("MissingPermission")
         override fun onConnectionStateChanged(device: BluetoothDevice?, state: Int) {
-            if (device == null) return
             when (state) {
-                BluetoothProfile.STATE_CONNECTED -> onConnected(device)
-                BluetoothProfile.STATE_CONNECTING -> st(HidState.CONNECTING, "Connecting...")
-                BluetoothProfile.STATE_DISCONNECTED -> {
-                    if (host?.address == device.address) host = null
-                    if (registered) st(HidState.READY, "Disconnected - tap the LED to reconnect")
+                BluetoothProfile.STATE_CONNECTED -> {
+                    hostDevice = device; connState = ConnState.CONNECTED
+                    device?.address?.let { prefs.edit().putString(KEY_LAST_BT, it).apply() }
+                    sendNeutralReport()
                 }
+                BluetoothProfile.STATE_CONNECTING -> { hostDevice = device; connState = ConnState.CONNECTING }
+                else -> { hostDevice = null; connState = ConnState.DISCONNECTED }
             }
-        }
-
-        override fun onGetReport(device: BluetoothDevice?, type: Byte, id: Byte, bufferSize: Int) {
-            try {
-                if (device != null) hid?.replyReport(device, type, id, GamepadEngine.currentReport())
-            } catch (e: Throwable) {
-            }
-        }
-
-        override fun onSetReport(device: BluetoothDevice?, type: Byte, id: Byte, data: ByteArray?) {
-            try {
-                if (device != null) hid?.reportError(device, BluetoothHidDevice.ERROR_RSP_UNSUPPORTED_REQ)
-            } catch (e: Throwable) {
-            }
-        }
-
-        override fun onSetProtocol(device: BluetoothDevice?, protocol: Byte) {}
-
-        override fun onInterruptData(device: BluetoothDevice?, reportId: Byte, data: ByteArray?) {}
-
-        override fun onVirtualCableUnplug(device: BluetoothDevice?) {
-            host = null
-            if (registered) st(HidState.READY, "Unplugged by host - tap the LED to pair again")
+            notifyState()
         }
     }
 
-    private fun onConnected(device: BluetoothDevice) {
-        host = device
-        prefs.lastHost = device.address
-        val name = try {
-            device.name ?: device.address
-        } catch (e: Throwable) {
-            device.address
-        }
-        st(HidState.CONNECTED, "Connected to $name", name)
-        GamepadEngine.resend()
-    }
-
-    // ------------------------------------------------------------------ notification
-
-    private fun st(state: HidState, msg: String, device: String? = null) {
-        HidStatus.set(state, msg, device)
-        try {
-            getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification())
-        } catch (e: Throwable) {
-        }
-    }
-
-    private fun createChannel() {
-        val ch = NotificationChannel(CHANNEL_ID, "NeonPad connection", NotificationManager.IMPORTANCE_LOW)
-        ch.description = "Keeps the Bluetooth gamepad connection alive"
-        getSystemService(NotificationManager::class.java)?.createNotificationChannel(ch)
-    }
-
-    private fun buildNotification(): Notification {
-        val open = PendingIntent.getActivity(
-            this, 0,
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val stop = PendingIntent.getService(
-            this, 1,
-            Intent(this, BluetoothHidService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        )
-        val stopAction = Notification.Action.Builder(
-            Icon.createWithResource(this, R.drawable.ic_notification), "Stop", stop
-        ).build()
-        return Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("NeonPad gamepad")
-            .setContentText(HidStatus.message)
-            .setContentIntent(open)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .addAction(stopAction)
-            .build()
-    }
+    @SuppressLint("MissingPermission")
+    private fun safeName(d: BluetoothDevice?): String? = if (d == null || !hasBtPermissions()) null else try { d.name ?: d.address } catch (_: SecurityException) { null }
+    private fun notifyState() { stateListener?.invoke(connState, safeName(hostDevice)) }
 }

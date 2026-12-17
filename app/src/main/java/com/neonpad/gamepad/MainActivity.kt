@@ -1,547 +1,369 @@
 package com.neonpad.gamepad
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
-import android.bluetooth.BluetoothAdapter
-import android.content.Context
-import android.content.Intent
+import android.content.*
 import android.content.pm.PackageManager
 import android.graphics.Color
-import android.net.Uri
-import android.os.Build
-import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.*
 import android.provider.Settings
-import android.text.InputType
-import android.view.Gravity
-import android.view.View
-import android.view.Window
-import android.view.WindowManager
-import android.widget.EditText
-import android.widget.FrameLayout
-import android.widget.LinearLayout
-import android.widget.ScrollView
-import android.widget.Toast
-import androidx.core.content.ContextCompat
-import androidx.core.view.ViewCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.*
+import android.widget.*
 
-class MainActivity : Activity() {
-
-    private lateinit var prefs: Prefs
-    private lateinit var haptics: Haptics
-    private lateinit var gamepad: GamepadView
-    private lateinit var editBar: EditBar
-    private lateinit var settings: GlassSettings
+class MainActivity : Activity(), GamepadCanvasView.Listener {
     private lateinit var root: FrameLayout
+    private lateinit var canvas: GamepadCanvasView
+    private lateinit var macro: MacroEngine
+    private var hid: BluetoothHidService? = null
+    private var bound = false
+    private val prefs by lazy { getSharedPreferences(BluetoothHidService.PREFS_NAME, Context.MODE_PRIVATE) }
 
-    private val ui = Handler(Looper.getMainLooper())
-    private var permissionsAsked = false
+    private var gameId = "2002"
+    private val team = mutableListOf("KYO", "IOR", "K-99")
+    private var activeSlot = 0
+    private var editTeamSlot = 0
+    private var vibPct = 60
+    private var customSlot = 0
 
-    private val profile: Profile get() = gamepad.profile
+    private var editBar: LinearLayout? = null
+    private var editSizeSeek: SeekBar? = null
+    private var editSizeTxt: TextView? = null
+    private var editAlphaSeek: SeekBar? = null
+    private var editAlphaTxt: TextView? = null
+    private var editHideBtn: TextView? = null
+    private var skipSeek = false
+    private var modal: FrameLayout? = null
 
-    companion object {
-        private const val REQ_PERMS = 10
-        private const val REQ_DISCOVERABLE = 11
-        private const val REQ_ENABLE_BT = 12
-        const val PAIR_HELP = "Open Bluetooth settings on your Android TV and select 'NeonPad' to connect"
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(n: ComponentName?, s: IBinder?) {
+            hid = (s as? BluetoothHidService.LocalBinder)?.getService() ?: return
+            bound = true; hid?.initBluetooth()
+            hid?.setStateListener { st, _ -> runOnUiThread { canvas.btState = st } }
+        }
+        override fun onServiceDisconnected(n: ComponentName?) { hid = null; bound = false; runOnUiThread { canvas.btState = BluetoothHidService.ConnState.DISCONNECTED } }
     }
-
-    // ------------------------------------------------------------------ lifecycle
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        prefs = Prefs(this)
-        haptics = Haptics(this)
-
-        val lp = window.attributes
-        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-        window.attributes = lp
-        WindowCompat.setDecorFitsSystemWindows(window, false)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-
-        gamepad = GamepadView(this)
-        gamepad.haptics = haptics
-        gamepad.profile = prefs.loadProfile()
-        gamepad.mode = prefs.mode
-        gamepad.facingLeft = prefs.facingLeft
-        haptics.setIntensity(profile.haptic)
-        applyPlayerLabel()
-
-        root = FrameLayout(this)
-        root.keepScreenOn = true
-        root.setBackgroundColor(Color.BLACK)
-        root.addView(gamepad, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
-
-        editBar = EditBar(this, gamepad, editHost)
-        editBar.visibility = View.GONE
-        root.addView(editBar, FrameLayout.LayoutParams(Ui.WRAP, Ui.WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
-
-        settings = GlassSettings(this, settingsHost)
-        settings.blurTarget = gamepad
-        root.addView(settings, FrameLayout.LayoutParams(Ui.MATCH, Ui.MATCH))
-
-        gamepad.host = gamepadHost
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) window.attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        root = FrameLayout(this).apply { keepScreenOn = true }
+        canvas = GamepadCanvasView(this).apply { listener = this@MainActivity }
+        root.addView(canvas, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
 
-        ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
-            val i = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            gamepad.setSafeInsets(i.left, i.top, i.right, i.bottom)
-            editBar.applyInsets(i.left, i.top, i.right, i.bottom)
-            settings.applyInsets(i.left, i.top, i.right, i.bottom)
-            insets
+        root.setOnApplyWindowInsetsListener { _, ins ->
+            var l = 0; var t = 0; var r = 0; var b = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) ins.displayCutout?.let { dc -> l = dc.safeInsetLeft; t = dc.safeInsetTop; r = dc.safeInsetRight; b = dc.safeInsetBottom }
+            canvas.setSafeInsets(l, t, r, b); ins
         }
-
-        HidStatus.listener = { ui.post { onHidStatus() } }
-        onHidStatus()
-        hideSystemBars()
-        ensurePermissionsAndStart()
+        immersive()
+        loadPrefs()
+        macro = MacroEngine({ b, h -> hid?.sendGamepadReport(b, h, 0, 0) }, { run -> canvas.macroLocked = run })
+        checkPermsAndStart()
     }
 
-    override fun onResume() {
-        super.onResume()
-        hideSystemBars()
-        onHidStatus()
-    }
+    override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) immersive() }
+    override fun onDestroy() { macro.stop(); if (bound) { unbindService(conn); bound = false }; super.onDestroy() }
 
-    override fun onPause() {
-        gamepad.editMode = false
-        editBar.hide()
-        prefs.saveProfile(profile)
-        super.onPause()
-    }
-
-    override fun onDestroy() {
-        HidStatus.listener = null
-        GamepadEngine.listener = null
-        super.onDestroy()
-    }
-
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideSystemBars()
-    }
-
-    @Deprecated("Deprecated in Java")
+    @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        when {
-            settings.isOpen -> settings.hide()
-            gamepad.editMode -> enterEdit(false)
-            else -> confirmExit()
-        }
+        if (modal != null) { closeModal(); return }
+        if (canvas.editMode) { canvas.cancelEditChanges(); hideEditBar(); return }
+        hid?.sendConsumerBack(true)
+        canvas.macroHandler.postDelayed({ hid?.sendConsumerBack(false) }, 45L)
     }
 
-    // ------------------------------------------------------------------ immersive / window
-
-    private fun hideBars(w: Window) {
-        val c = WindowCompat.getInsetsController(w, w.decorView)
-        c.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        c.hide(WindowInsetsCompat.Type.systemBars())
-    }
-
-    private fun hideSystemBars() = hideBars(window)
-
-    /** Shows an AlertDialog without letting the system bars flash back in. */
-    private fun showDlg(b: AlertDialog.Builder): AlertDialog {
-        val d = b.create()
-        d.window?.setFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        d.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        d.show()
-        d.window?.let {
-            hideBars(it)
-            it.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
-        }
-        return d
-    }
-
-    private fun builder(): AlertDialog.Builder = AlertDialog.Builder(this, R.style.NeonDialog)
-
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
-
-    // ------------------------------------------------------------------ permissions & service
-
-    private fun btPermissions(): List<String> =
-        if (Build.VERSION.SDK_INT >= 31) listOf(
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.BLUETOOTH_ADVERTISE,
-            Manifest.permission.BLUETOOTH_SCAN
-        ) else emptyList()
-
-    private fun allPermissions(): List<String> =
-        if (Build.VERSION.SDK_INT >= 33) btPermissions() + Manifest.permission.POST_NOTIFICATIONS else btPermissions()
-
-    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
-
-    private fun hasConnect() = Build.VERSION.SDK_INT < 31 || granted(Manifest.permission.BLUETOOTH_CONNECT)
-
-    private fun ensurePermissionsAndStart() {
-        val missing = allPermissions().filter { !granted(it) }
-        if (missing.isEmpty()) {
-            startHidService()
-            return
-        }
-        permissionsAsked = true
-        try {
-            requestPermissions(missing.toTypedArray(), REQ_PERMS)
-        } catch (e: Throwable) {
-            HidStatus.set(HidState.NO_PERMISSION, "Could not request permissions")
-        }
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQ_PERMS) return
-        if (hasConnect()) {
-            startHidService()
+    @Suppress("DEPRECATION")
+    private fun immersive() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let { it.hide(WindowInsets.Type.systemBars()); it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE }
         } else {
-            HidStatus.set(HidState.NO_PERMISSION, "Bluetooth permission denied - tap the LED to grant it")
-            val blocked = btPermissions().any { !granted(it) && !shouldShowRequestPermissionRationale(it) }
-            if (blocked) showSettingsDialog()
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
         }
     }
 
-    private fun showSettingsDialog() {
-        showDlg(
-            builder().setTitle("Bluetooth permission needed")
-                .setMessage("NeonPad needs the Nearby devices (Bluetooth) permission to act as a gamepad. Enable it in the app settings.")
-                .setPositiveButton("Open settings") { _, _ ->
-                    try {
-                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
-                    } catch (e: Throwable) {
-                        toast("Open Android Settings > Apps > NeonPad > Permissions")
-                    }
+    private fun checkPermsAndStart() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val need = arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+            if (need.isNotEmpty()) { requestPermissions(need.toTypedArray(), 901); return }
+        }
+        val i = Intent(this, BluetoothHidService::class.java); startService(i); bindService(i, conn, Context.BIND_AUTO_CREATE)
+    }
+
+    override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, gr: IntArray) { super.onRequestPermissionsResult(rc, p, gr); if (rc == 901) { val i = Intent(this, BluetoothHidService::class.java); startService(i); bindService(i, conn, Context.BIND_AUTO_CREATE) } }
+
+    private fun loadPrefs() {
+        canvas.mode = ControllerMode.values()[prefs.getInt("ctrl_mode", 0).coerceIn(0, 1)]
+        canvas.standardLeftType = StandardLeftType.values()[prefs.getInt("std_left", 0).coerceIn(0, 1)]
+        canvas.theme = GamepadTheme.values()[prefs.getInt("theme_idx", 0).coerceIn(0, GamepadTheme.values().lastIndex)]
+        canvas.deadzonePct = prefs.getInt("deadzone", 15).coerceIn(5, 35)
+        canvas.sensitivityPct = prefs.getInt("sensitivity", 100).coerceIn(50, 150)
+        vibPct = prefs.getInt("vibration", 60).coerceIn(0, 100)
+        canvas.facingLeft = prefs.getBoolean("facing_left", false)
+        gameId = prefs.getString("game_id", "2002") ?: "2002"
+        val spec = MoveCatalog.getGame(gameId)
+        for (i in 0..2) {
+            val s = prefs.getString("team_${gameId}_$i", null)
+            team[i] = if (s != null && spec.roster.contains(s)) s else spec.roster.getOrElse(i % spec.roster.size) { spec.roster[0] }
+        }
+        activeSlot = prefs.getInt("active_slot", 0).coerceIn(0, 2)
+        syncFighter()
+    }
+
+    private fun syncFighter() {
+        val spec = MoveCatalog.getGame(gameId); val f = team[activeSlot]
+        canvas.activeFighterCode = f; canvas.showAbcButton = spec.hasAbc
+        canvas.superLabels = (0..2).map { i -> val lbl = spec.supers.getOrNull(i); if (lbl != null && getMacro(gameId, f, i).isNotBlank()) lbl else null }
+    }
+
+    private fun getMacro(gid: String, f: String, slot: Int) = prefs.getString("cm_${gid}_${f}_$slot", null) ?: MoveCatalog.getDefaultMoves(gid, f).getOrElse(slot) { "" }
+
+    override fun onGamepadStateChanged(buttons: Int, hat: Int, x: Int, y: Int) { hid?.sendGamepadReport(buttons, hat, x, y) }
+    override fun onBackButtonChanged(pressed: Boolean) { hid?.sendConsumerBack(pressed) }
+    override fun onTriggerMacro(slotIndex: Int) { val seq = getMacro(gameId, team[activeSlot], slotIndex); if (seq.isNotBlank()) macro.play(seq, canvas.facingLeft) }
+    override fun onFlipDirectionTapped() { canvas.facingLeft = !canvas.facingLeft; prefs.edit().putBoolean("facing_left", canvas.facingLeft).apply() }
+    override fun onTeamCycleTapped() { activeSlot = (activeSlot + 1) % 3; prefs.edit().putInt("active_slot", activeSlot).apply(); syncFighter() }
+
+    override fun onHapticTap() {
+        if (vibPct <= 0) return
+        val amp = (vibPct * 2).coerceIn(1, 255)
+        val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+        else @Suppress("DEPRECATION") (getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator)
+        v?.vibrate(VibrationEffect.createOneShot(18L, amp))
+    }
+
+    override fun onEditSelectionChanged(ctrl: ControlConfig) {
+        skipSeek = true
+        editSizeSeek?.progress = ((ctrl.scale * 100f).toInt() - 50).coerceIn(0, 130); editSizeTxt?.text = "${(ctrl.scale * 100f).toInt()}%"
+        editAlphaSeek?.progress = ((ctrl.alpha * 100f).toInt() - 20).coerceIn(0, 80); editAlphaTxt?.text = "${(ctrl.alpha * 100f).toInt()}%"
+        editHideBtn?.text = if (ctrl.visible) "Hide" else "Show"
+        skipSeek = false
+    }
+
+    @SuppressLint("MissingPermission")
+    override fun onOpenBluetoothModal() {
+        closeModal(); val bd = backdrop(); val card = glassCard(420); val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; card.addView(col)
+        col.addView(grabber()); col.addView(title("Bluetooth TV Connection", 17f))
+        val st = hid?.getConnectionState() ?: BluetoothHidService.ConnState.DISCONNECTED
+        col.addView(TextView(this).apply {
+            text = when (st) { BluetoothHidService.ConnState.CONNECTED -> "Connected: ${hid?.getConnectedDeviceName() ?: "TV"}"; BluetoothHidService.ConnState.CONNECTING -> "Connecting..."; else -> "Disconnected — Tap a paired TV" }
+            setTextColor(if (st == BluetoothHidService.ConnState.CONNECTED) 0xFF00E676.toInt() else 0xFFB0BEC5.toInt()); textSize = 13f; setPadding(0, dp(4), 0, dp(10))
+        })
+        val qr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        if (hid?.getLastDeviceAddress() != null) qr.addView(actionBtn("Quick Reconnect Last TV", 0xFF00E676.toInt()) { hid?.reconnectLastDevice(); closeModal() })
+        if (st == BluetoothHidService.ConnState.CONNECTED) qr.addView(actionBtn("Disconnect", 0xFFFF3B30.toInt()) { hid?.disconnectCurrent(); closeModal() })
+        if (qr.childCount > 0) col.addView(qr, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+        val sc = ScrollView(this); val lc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; sc.addView(lc)
+        val devs = hid?.getPairedDevices() ?: emptyList()
+        if (devs.isEmpty()) lc.addView(TextView(this).apply { text = "No paired devices found."; setTextColor(0xFF90A4AE.toInt()); textSize = 13f; setPadding(0, dp(8), 0, dp(8)) })
+        else for (d in devs) {
+            val dn = try { d.name ?: d.address } catch (_: SecurityException) { d.address }
+            lc.addView(TextView(this).apply {
+                text = "$dn (${d.address})"; setTextColor(Color.WHITE); textSize = 14f; setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = bg(0x22FFFFFF, 0x33FFFFFF, 12f); setOnClickListener { hid?.connectToDevice(d); closeModal() }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+        }
+        col.addView(sc, LinearLayout.LayoutParams(-1, dp(170)))
+        col.addView(actionBtn("Open Bluetooth Settings", 0xFF7AD7FF.toInt()) { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        bd.addView(card); root.addView(bd); modal = bd
+    }
+
+    override fun onOpenSettingsModal() {
+        closeModal(); val bd = backdrop(); val card = glassCard(540); val sc = ScrollView(this); val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; sc.addView(col); card.addView(sc)
+        col.addView(grabber()); col.addView(title("Controller Mode", 14f))
+        val arcSec = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val stdSec = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val mr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        lateinit var ac: TextView; lateinit var stc: TextView
+        fun refMode() { val a = canvas.mode == ControllerMode.ARCADE; styleChip(ac, a); styleChip(stc, !a); arcSec.visibility = if (a) View.VISIBLE else View.GONE; stdSec.visibility = if (a) View.GONE else View.VISIBLE }
+        ac = chip("Arcade Fighting") { canvas.mode = ControllerMode.ARCADE; prefs.edit().putInt("ctrl_mode", 0).apply(); refMode() }
+        stc = chip("Standard Gamepad") { canvas.mode = ControllerMode.STANDARD; prefs.edit().putInt("ctrl_mode", 1).apply(); refMode() }
+        mr.addView(ac); mr.addView(stc); col.addView(mr)
+
+        stdSec.addView(title("Left Control Type (Standard Mode)", 14f))
+        val lr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        lateinit var anC: TextView; lateinit var dpC: TextView
+        fun refLeft() { val a = canvas.standardLeftType == StandardLeftType.ANALOG; styleChip(anC, a); styleChip(dpC, !a) }
+        anC = chip("Analog Joystick") { canvas.standardLeftType = StandardLeftType.ANALOG; prefs.edit().putInt("std_left", 0).apply(); refLeft() }
+        dpC = chip("8-Way D-Pad") { canvas.standardLeftType = StandardLeftType.DPAD; prefs.edit().putInt("std_left", 1).apply(); refLeft() }
+        lr.addView(anC); lr.addView(dpC); stdSec.addView(lr); refLeft(); col.addView(stdSec)
+
+        buildArcadeUi(arcSec); col.addView(arcSec); refMode()
+
+        col.addView(title("Theme", 14f))
+        val thSc = HorizontalScrollView(this); val thRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; val thChips = mutableListOf<TextView>()
+        GamepadTheme.values().forEachIndexed { i, t ->
+            val c = chip(t.title) { canvas.theme = t; prefs.edit().putInt("theme_idx", i).apply(); thChips.forEachIndexed { j, v -> styleChip(v, j == i) } }
+            thChips.add(c); styleChip(c, canvas.theme == t); thRow.addView(c)
+        }
+        thSc.addView(thRow); col.addView(thSc)
+        col.addView(actionBtn("Edit Layout", 0xFF7AD7FF.toInt()) { closeModal(); canvas.editMode = true; showEditBar() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        col.addView(slider("Joystick Deadzone", 5, 35, canvas.deadzonePct) { canvas.deadzonePct = it; prefs.edit().putInt("deadzone", it).apply() })
+        col.addView(slider("Stick Sensitivity", 50, 150, canvas.sensitivityPct) { canvas.sensitivityPct = it; prefs.edit().putInt("sensitivity", it).apply() })
+        col.addView(slider("Vibration", 0, 100, vibPct) { vibPct = it; prefs.edit().putInt("vibration", it).apply() })
+
+        col.addView(Button(this).apply {
+            text = "Exit App"; setTextColor(Color.WHITE); textSize = 14f; isAllCaps = false; background = bg(0xFFD32F2F.toInt(), 0xFFFF5252.toInt(), 14f)
+            setOnClickListener { macro.stop(); hid?.shutdownAndExit(); finishAffinity() }
+        }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(12) })
+        bd.addView(card); root.addView(bd); modal = bd
+    }
+
+    private fun buildArcadeUi(p: LinearLayout) {
+        p.addView(title("Arcade Game / Edition (14)", 14f))
+        val gs = HorizontalScrollView(this); val gr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; gs.addView(gr); p.addView(gs)
+        val gChips = mutableMapOf<String, TextView>()
+        p.addView(title("3-Player Team Picker", 14f))
+        val slRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; p.addView(slRow)
+        val slChips = mutableListOf<TextView>()
+        val search = EditText(this).apply {
+            hint = "Search fighter (KYO, IOR, K-99, RYU)..."; setHintTextColor(0xFF8A96A8.toInt()); setTextColor(Color.WHITE); textSize = 13f
+            setPadding(dp(12), dp(8), dp(12), dp(8)); background = bg(0x22FFFFFF, 0x44FFFFFF, 10f)
+        }
+        p.addView(search, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        val rsSc = HorizontalScrollView(this); val rsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; rsSc.addView(rsRow)
+        p.addView(rsSc, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        val cPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(10), dp(10), dp(10), dp(10)); background = bg(0x18FFFFFF, 0x33FFFFFF, 12f) }
+        val cBtn = actionBtn("+ Create / Edit Custom Macro", 0xFFFFB300.toInt()) {}
+        p.addView(cBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        p.addView(cPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        val mEdit = EditText(this).apply { hint = "D DF R D DF R A"; setHintTextColor(0xFF8A96A8.toInt()); setTextColor(Color.WHITE); textSize = 13f; setPadding(dp(10), dp(8), dp(10), dp(8)); background = bg(0x22000000, 0x44FFFFFF, 8f) }
+        val ssRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun refCustom() {
+            val sp = MoveCatalog.getGame(gameId); val f = team[activeSlot]
+            mEdit.setText(getMacro(gameId, f, customSlot)); ssRow.removeAllViews()
+            sp.supers.forEachIndexed { idx, l -> if (l != null) { val ch = chip("$f $l") { customSlot = idx; refCustom() }; styleChip(ch, customSlot == idx); ssRow.addView(ch) } }
+        }
+        cBtn.setOnClickListener { cPanel.visibility = if (cPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE; if (cPanel.visibility == View.VISIBLE) refCustom() }
+        cPanel.addView(ssRow); cPanel.addView(mEdit, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        cPanel.addView(TextView(this).apply { text = "Syntax: U D L R DF DB UF UB A B C D AB BC CD ABC WAIT"; setTextColor(0xFF90A4AE.toInt()); textSize = 11f; setPadding(0, dp(4), 0, dp(4)) })
+        val tkSc = HorizontalScrollView(this); val tkRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (tk in listOf("D","DF","R","DB","L","U","A","B","C","D","AB","BC","CD","AC","BD","WAIT")) tkRow.addView(chip(tk) { val cur = mEdit.text.toString().trim(); mEdit.setText(if (cur.isEmpty()) tk else "$cur $tk"); mEdit.setSelection(mEdit.text.length) })
+        tkSc.addView(tkRow); cPanel.addView(tkSc)
+        val br = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        br.addView(actionBtn("Clear", 0xFF90A4AE.toInt()) { mEdit.setText("") })
+        br.addView(actionBtn("Test", 0xFF00E676.toInt()) { val q = mEdit.text.toString(); if (q.isNotBlank()) macro.play(q, canvas.facingLeft) })
+        br.addView(actionBtn("Save", 0xFF7AD7FF.toInt()) { prefs.edit().putString("cm_${gameId}_${team[activeSlot]}_$customSlot", mEdit.text.toString().trim()).apply(); syncFighter() })
+        cPanel.addView(br, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        fun refSlots() { slChips.forEachIndexed { i, v -> v.text = "Slot ${i + 1}: ${team[i]}"; styleChip(v, editTeamSlot == i) } }
+        fun refRoster(q: String) {
+            rsRow.removeAllViews(); val uq = q.trim().uppercase(); val r = MoveCatalog.getGame(gameId).roster
+            for (code in (if (uq.isEmpty()) r else r.filter { it.contains(uq) })) {
+                val ch = chip(code) {
+                    team[editTeamSlot] = code; activeSlot = editTeamSlot
+                    prefs.edit().putString("team_${gameId}_$editTeamSlot", code).putInt("active_slot", activeSlot).apply()
+                    syncFighter(); refSlots(); if (cPanel.visibility == View.VISIBLE) refCustom()
                 }
-                .setNegativeButton("Not now", null)
-        )
-    }
-
-    private fun startHidService() {
-        try {
-            ContextCompat.startForegroundService(this, Intent(this, BluetoothHidService::class.java))
-        } catch (e: Throwable) {
-            HidStatus.set(HidState.ERROR, "Could not start service: ${e.message}")
-        }
-    }
-
-    private fun onHidStatus() {
-        gamepad.setStatus(HidStatus.isConnected)
-        if (settings.isOpen) settings.refresh()
-    }
-
-    // ------------------------------------------------------------------ LED: pairing helper / reconnect
-
-    private fun onLed() {
-        if (!hasConnect()) {
-            val blocked = permissionsAsked && btPermissions().any { !granted(it) && !shouldShowRequestPermissionRationale(it) }
-            if (blocked) showSettingsDialog() else ensurePermissionsAndStart()
-            return
-        }
-        when (HidStatus.state) {
-            HidState.STOPPED, HidState.ERROR, HidState.NO_PERMISSION -> {
-                toast("Starting Bluetooth HID...")
-                val s = BluetoothHidService.instance
-                if (s != null) s.resetHid() else startHidService()
-                return
-            }
-            HidState.UNSUPPORTED -> {
-                showDlg(
-                    builder().setTitle("Bluetooth HID not available")
-                        .setMessage(HidStatus.message + "\n\nSome Android Go / custom firmwares disable the Bluetooth HID Device profile. NeonPad cannot work on those devices.")
-                        .setPositiveButton("OK", null)
-                        .setNeutralButton("Retry") { _, _ ->
-                            val s = BluetoothHidService.instance
-                            if (s != null) s.resetHid() else startHidService()
-                        }
-                )
-                return
-            }
-            HidState.BT_OFF -> {
-                try {
-                    startActivityForResult(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_ENABLE_BT)
-                } catch (e: Throwable) {
-                    toast("Please turn Bluetooth on")
-                }
-                return
-            }
-            HidState.CONNECTED -> {
-                showDlg(
-                    builder().setTitle("Connected")
-                        .setMessage("Connected to ${HidStatus.deviceName ?: "your TV"}.")
-                        .setPositiveButton("OK", null)
-                        .setNegativeButton("Disconnect") { _, _ -> BluetoothHidService.instance?.disconnectHost() }
-                )
-                return
-            }
-            else -> {}
-        }
-        // READY / STARTING / CONNECTING: one-tap reconnect + make discoverable + helper
-        BluetoothHidService.instance?.reconnectLastHost()
-        requestDiscoverable()
-    }
-
-    private fun requestDiscoverable() {
-        try {
-            val i = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
-            i.putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 120)
-            startActivityForResult(i, REQ_DISCOVERABLE)
-            Toast.makeText(this, PAIR_HELP, Toast.LENGTH_LONG).show()
-        } catch (e: Throwable) {
-            showPairHelper()
-        }
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_DISCOVERABLE) showPairHelper()
-        if (requestCode == REQ_ENABLE_BT) hideSystemBars()
-    }
-
-    private fun showPairHelper() {
-        showDlg(
-            builder().setTitle("Pair with your TV")
-                .setMessage(PAIR_HELP)
-                .setPositiveButton("Got it", null)
-                .setNeutralButton("Phone Bluetooth settings") { _, _ ->
-                    try {
-                        startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                    } catch (e: Throwable) {
-                        toast("Could not open Bluetooth settings")
-                    }
-                }
-        )
-    }
-
-    private fun confirmExit() {
-        showDlg(
-            builder().setTitle("Exit NeonPad?")
-                .setMessage("The Bluetooth gamepad connection will be closed.")
-                .setPositiveButton("Exit") { _, _ ->
-                    stopService(Intent(this, BluetoothHidService::class.java))
-                    finishAndRemoveTask()
-                }
-                .setNegativeButton("Stay", null)
-        )
-    }
-
-    // ------------------------------------------------------------------ macros (DM / SDM / HSDM)
-
-    private fun applyPlayerLabel() {
-        gamepad.playerLabel = if (prefs.player == MacroLibrary.CUSTOM) "CUSTOM" else prefs.player
-    }
-
-    private fun runMacro(tier: Int) {
-        val steps = MacroLibrary.stepsFor(prefs.player, tier, prefs.customSeqs())
-        if (steps == null) {
-            toast(MacroLibrary.TIER_NAMES[tier] + " is not set - open Settings > Select Player")
-            return
-        }
-        GamepadEngine.runMacro(steps, gamepad.facingLeft)
-    }
-
-    private fun sequencesText(): String {
-        val code = prefs.player
-        val custom = prefs.customSeqs()
-        val sb = StringBuilder()
-        for (t in 0 until 3) {
-            val s = MacroLibrary.sequenceFor(code, t, custom)
-            sb.append(MacroLibrary.TIER_NAMES[t]).append("    ")
-            sb.append(if (s.isBlank()) "(not set)" else MacroLibrary.pretty(s))
-            if (t < 2) sb.append('\n')
-        }
-        return sb.toString()
-    }
-
-    private fun styledEdit(hint: String, text: String): EditText {
-        val et = EditText(this)
-        et.setHintTextColor(0xFF777777.toInt())
-        et.hint = hint
-        et.setText(text)
-        et.setTextColor(Color.WHITE)
-        et.textSize = 13f
-        et.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-        et.setSingleLine()
-        return et
-    }
-
-    private fun customMacroDialog() {
-        val box = LinearLayout(this)
-        box.orientation = LinearLayout.VERTICAL
-        box.setPadding(Ui.dp(this, 20f), Ui.dp(this, 4f), Ui.dp(this, 20f), Ui.dp(this, 4f))
-        val ets = Array(3) { i -> styledEdit("e.g. " + MacroLibrary.CUSTOM_EXAMPLE, prefs.customSeq(i)) }
-        for (i in 0 until 3) {
-            box.addView(Ui.label(this, MacroLibrary.TIER_NAMES[i], 12f, Ui.GRAY, true))
-            box.addView(ets[i])
-        }
-        val sv = ScrollView(this)
-        sv.addView(box)
-        showDlg(
-            builder().setTitle("Custom macro")
-                .setMessage(
-                    "Write it facing right. Directions: U D L R UL UR DL DR (or arrows), motions QCF QCB HCF HCB DP, " +
-                        "repeat with x2. Buttons after '+': A B C D. Leave a tier empty to disable it."
-                )
-                .setView(sv)
-                .setPositiveButton("Save") { _, _ ->
-                    var ok = true
-                    for (i in 0 until 3) {
-                        val s = ets[i].text.toString().trim()
-                        if (s.isNotEmpty() && MacroLibrary.parse(s) == null) {
-                            toast("Invalid " + MacroLibrary.TIER_NAMES[i] + " sequence")
-                            ok = false
-                        }
-                    }
-                    if (ok) {
-                        for (i in 0 until 3) prefs.setCustomSeq(i, ets[i].text.toString().trim())
-                        prefs.player = MacroLibrary.CUSTOM
-                        applyPlayerLabel()
-                        settings.refresh()
-                        toast("Custom macro saved")
-                    }
-                }
-                .setNegativeButton("Cancel", null)
-        )
-    }
-
-    // ------------------------------------------------------------------ edit mode
-
-    private fun enterEdit(on: Boolean) {
-        if (on) {
-            settings.hide()
-            gamepad.editMode = true
-            editBar.bind(null, null)
-            editBar.dock(1f)
-            editBar.show()
-        } else {
-            gamepad.editMode = false
-            editBar.hide()
-            prefs.saveProfile(profile)
-        }
-    }
-
-    private fun resetLayoutDialog() {
-        showDlg(
-            builder().setTitle("Reset layout?")
-                .setMessage("Resets the positions, sizes and colours of the current controller mode.")
-                .setPositiveButton("Reset") { _, _ ->
-                    val p = profile
-                    if (gamepad.mode == Mode.STANDARD) p.standard = Controls.defaults(Mode.STANDARD)
-                    else p.kof = Controls.defaults(Mode.KOF)
-                    p.resetGlobals()
-                    gamepad.profile = p
-                    haptics.setIntensity(p.haptic)
-                    prefs.saveProfile(p)
-                    settings.refresh()
-                    toast("Layout reset")
-                }
-                .setNegativeButton("Cancel", null)
-        )
-    }
-
-    // ------------------------------------------------------------------ hosts
-
-    private val gamepadHost = object : GamepadView.Host {
-        override fun onLedTap() = onLed()
-
-        override fun onSettingsTap() {
-            if (gamepad.editMode) enterEdit(false)
-            if (settings.isOpen) settings.hide() else settings.show()
-        }
-
-        override fun onMacroPress(tier: Int) = runMacro(tier)
-
-        override fun onFlipPress() {
-            prefs.facingLeft = !prefs.facingLeft
-            gamepad.facingLeft = prefs.facingLeft
-        }
-
-        override fun onSelectionChanged(def: ControlDef?, spec: ControlSpec?) {
-            editBar.bind(def, spec)
-            if (gamepad.editMode) editBar.dock(spec?.y ?: 1f)
-        }
-
-        override fun onLayoutEdited() {
-            prefs.saveProfile(profile)
-            if (gamepad.editMode) editBar.dock(gamepad.selectedSpec()?.y ?: 1f)
-        }
-    }
-
-    private val editHost = object : EditBar.Host {
-        override fun onEditChanged() {
-            prefs.saveProfile(profile)
-        }
-
-        override fun onEditDone() {
-            enterEdit(false)
-        }
-    }
-
-    private val settingsHost = object : GlassSettings.Host {
-        override fun mode(): Mode = gamepad.mode
-        override fun player(): String = prefs.player
-        override fun theme(): Int = profile.theme
-        override fun haptic(): Int = profile.haptic
-        override fun autoConnect(): Boolean = prefs.autoConnect
-        override fun inputTester(): Boolean = gamepad.inputTester
-        override fun sequencesText(): String = this@MainActivity.sequencesText()
-
-        override fun setMode(m: Mode) {
-            prefs.mode = m
-            gamepad.mode = m
-            GamepadEngine.releaseAll()
-        }
-
-        override fun setPlayer(code: String) {
-            prefs.player = code
-            applyPlayerLabel()
-        }
-
-        override fun editCustom() = customMacroDialog()
-
-        override fun setTheme(i: Int) {
-            profile.theme = i
-            gamepad.applyTheme()
-            prefs.saveProfile(profile)
-        }
-
-        override fun startEdit() = enterEdit(true)
-
-        override fun setHaptic(v: Int) {
-            profile.haptic = v
-            haptics.setIntensity(v)
-        }
-
-        override fun hapticTest() {
-            haptics.setIntensity(profile.haptic)
-            haptics.tick()
-            prefs.saveProfile(profile)
-        }
-
-        override fun resetLayout() = resetLayoutDialog()
-
-        override fun setAutoConnect(b: Boolean) {
-            prefs.autoConnect = b
-        }
-
-        override fun setInputTester(b: Boolean) {
-            gamepad.inputTester = b
-        }
-
-        override fun resetHid() {
-            val s = BluetoothHidService.instance
-            if (s != null) {
-                s.resetHid()
-                toast("Resetting Bluetooth HID...")
-            } else {
-                startHidService()
-                toast("Starting Bluetooth HID...")
+                styleChip(ch, team[editTeamSlot] == code); rsRow.addView(ch)
             }
         }
-
-        override fun exitApp() = confirmExit()
+        for (i in 0..2) {
+            val sc = chip("Slot ${i + 1}: ${team[i]}") { editTeamSlot = i; activeSlot = i; prefs.edit().putInt("active_slot", activeSlot).apply(); syncFighter(); refSlots(); refRoster(search.text.toString()); if (cPanel.visibility == View.VISIBLE) refCustom() }
+            slChips.add(sc); slRow.addView(sc)
+        }
+        for (g in MoveCatalog.games) {
+            val gc = chip(g.chip) {
+                gameId = g.id; prefs.edit().putString("game_id", g.id).apply()
+                for (i in 0..2) { val s = prefs.getString("team_${g.id}_$i", null); team[i] = if (s != null && g.roster.contains(s)) s else g.roster.getOrElse(i % g.roster.size) { g.roster[0] } }
+                gChips.forEach { (id, v) -> styleChip(v, id == gameId) }; syncFighter(); refSlots(); refRoster(search.text.toString()); if (cPanel.visibility == View.VISIBLE) refCustom()
+            }
+            gChips[g.id] = gc; styleChip(gc, g.id == gameId); gr.addView(gc)
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = refRoster(s?.toString() ?: "")
+        })
+        refSlots(); refRoster("")
     }
+
+    private fun showEditBar() {
+        hideEditBar()
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8)); background = bg(0xD9161822.toInt(), 0x44FFFFFF, 22f) }
+        bar.addView(TextView(this).apply {
+            text = "⊞"; textSize = 18f; setPadding(dp(8), dp(4), dp(8), dp(4))
+            setTextColor(if (canvas.gridEnabled) canvas.theme.acc else 0xFF8A96A8.toInt())
+            setOnClickListener { canvas.gridEnabled = !canvas.gridEnabled; setTextColor(if (canvas.gridEnabled) canvas.theme.acc else 0xFF8A96A8.toInt()) }
+        })
+        val sTxt = TextView(this).apply { text = "100%"; setTextColor(Color.WHITE); textSize = 11f; setPadding(dp(4), 0, dp(6), 0) }
+        val sSk = SeekBar(this).apply {
+            max = 130; progress = 50
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, u: Boolean) { if (!skipSeek) { val pct = p + 50; sTxt.text = "$pct%"; canvas.updateSelectedScale(pct / 100f) } }
+                override fun onStartTrackingTouch(sb: SeekBar?) = Unit; override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+            })
+        }
+        editSizeSeek = sSk; editSizeTxt = sTxt
+        bar.addView(TextView(this).apply { text = "Size"; setTextColor(0xFFB0BEC5.toInt()); textSize = 11f })
+        bar.addView(sSk, LinearLayout.LayoutParams(dp(90), -2)); bar.addView(sTxt)
+
+        val aTxt = TextView(this).apply { text = "92%"; setTextColor(Color.WHITE); textSize = 11f; setPadding(dp(4), 0, dp(6), 0) }
+        val aSk = SeekBar(this).apply {
+            max = 80; progress = 72
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, u: Boolean) { if (!skipSeek) { val pct = p + 20; aTxt.text = "$pct%"; canvas.updateSelectedAlpha(pct / 100f) } }
+                override fun onStartTrackingTouch(sb: SeekBar?) = Unit; override fun onStopTrackingTouch(sb: SeekBar?) = Unit
+            })
+        }
+        editAlphaSeek = aSk; editAlphaTxt = aTxt
+        bar.addView(TextView(this).apply { text = "Alpha"; setTextColor(0xFFB0BEC5.toInt()); textSize = 11f })
+        bar.addView(aSk, LinearLayout.LayoutParams(dp(80), -2)); bar.addView(aTxt)
+
+        val hBtn = TextView(this).apply {
+            text = "Hide"; setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(10), dp(6), dp(10), dp(6)); background = bg(0x28FFFFFF, 0x44FFFFFF, 10f)
+            setOnClickListener { text = if (canvas.toggleSelectedVisibility()) "Hide" else "Show" }
+        }
+        editHideBtn = hBtn; bar.addView(hBtn, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(4) })
+        bar.addView(iconBtn("↺", 0xFFFFB300.toInt()) { canvas.resetCurrentLayoutDefaults() })
+        bar.addView(iconBtn("✕", 0xFFFF3B30.toInt()) { canvas.cancelEditChanges(); hideEditBar() })
+        bar.addView(iconBtn("✓", 0xFF00E676.toInt()) { canvas.saveEditChanges(); hideEditBar() })
+
+        root.addView(bar, FrameLayout.LayoutParams(-2, -2).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; topMargin = dp(12) })
+        editBar = bar; canvas.getSelectedControl()?.let { onEditSelectionChanged(it) }
+    }
+
+    private fun hideEditBar() { editBar?.let { root.removeView(it) }; editBar = null }
+    private fun closeModal() { modal?.let { root.removeView(it) }; modal = null }
+    private fun backdrop() = FrameLayout(this).apply { setBackgroundColor(0x77000000); isClickable = true; setOnClickListener { closeModal() } }
+    private fun glassCard(wDp: Int): FrameLayout {
+        val mw = (resources.displayMetrics.widthPixels * .90f).toInt(); val mh = (resources.displayMetrics.heightPixels * .88f).toInt()
+        return FrameLayout(this).apply {
+            background = bg(0xD9161822.toInt(), 0x33FFFFFF, 24f); setPadding(dp(18), dp(10), dp(18), dp(16)); isClickable = true
+            alpha = 0f; translationY = dp(24).toFloat(); animate().alpha(1f).translationY(0f).setDuration(180L).start()
+            layoutParams = FrameLayout.LayoutParams(minOf(dp(wDp), mw), -2).apply { gravity = Gravity.CENTER; topMargin = dp(12); bottomMargin = dp(12) }
+            addOnLayoutChangeListener { v, _, top, _, bottom, _, _, _, _ -> if (bottom - top > mh) v.layoutParams = (v.layoutParams as FrameLayout.LayoutParams).apply { height = mh } }
+        }
+    }
+    private fun grabber() = View(this).apply { background = bg(0x55FFFFFF, 0, 4f); layoutParams = LinearLayout.LayoutParams(dp(42), dp(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(8) } }
+    private fun title(t: String, sp: Float) = TextView(this).apply { text = t; setTextColor(Color.WHITE); textSize = sp; typeface = Typeface.DEFAULT_BOLD; setPadding(0, dp(8), 0, dp(4)) }
+    private fun chip(l: String, oc: () -> Unit) = TextView(this).apply { text = l; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(12), dp(7), dp(12), dp(7)); setOnClickListener { oc() }; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) } }
+    private fun styleChip(v: TextView, sel: Boolean) { if (sel) { v.setTextColor(0xFF0A0D14.toInt()); v.background = bg(canvas.theme.acc, canvas.theme.acc, 14f) } else { v.setTextColor(0xFFE0E6F0.toInt()); v.background = bg(0x22FFFFFF, 0x33FFFFFF, 14f) } }
+    private fun actionBtn(l: String, col: Int, oc: () -> Unit) = TextView(this).apply { text = l; setTextColor(col); textSize = 13f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setPadding(dp(12), dp(9), dp(12), dp(9)); background = bg(0x22FFFFFF, col, 12f); setOnClickListener { oc() }; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) } }
+    private fun iconBtn(s: String, col: Int, oc: () -> Unit) = TextView(this).apply { text = s; setTextColor(col); textSize = 16f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setPadding(dp(10), dp(4), dp(10), dp(4)); background = bg(0x22FFFFFF, 0x44FFFFFF, 10f); setOnClickListener { oc() }; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(4) } }
+    private fun slider(lbl: String, min: Int, max: Int, cur: Int, onChange: (Int) -> Unit): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(2)) }
+        val tv = TextView(this).apply { text = "$lbl: $cur%"; setTextColor(0xFFE0E6F0.toInt()); textSize = 12f }
+        val sb = SeekBar(this).apply {
+            this.max = max - min; progress = (cur - min).coerceIn(0, max - min)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { val v = p + min; tv.text = "$lbl: $v%"; onChange(v) }
+                override fun onStartTrackingTouch(s: SeekBar?) = Unit; override fun onStopTrackingTouch(s: SeekBar?) = Unit
+            })
+        }
+        box.addView(tv); box.addView(sb); return box
+    }
+    private fun bg(fill: Int, strk: Int, rDp: Float) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(rDp).toFloat(); if (strk != 0) setStroke(dp(1), strk) }
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 }
