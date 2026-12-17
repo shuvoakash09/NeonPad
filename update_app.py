@@ -256,7 +256,7 @@ class BluetoothHidService : Service() {
         val rep = byteArrayOf(
             (buttons and 0xFF).toByte(),
             ((buttons ushr 8) and 0xFF).toByte(),
-            0x08.toByte(),
+            (hat and 0x0F).toByte(),
             x.coerceIn(-127, 127).toByte(),
             y.coerceIn(-127, 127).toByte(),
             z.coerceIn(-127, 127).toByte()
@@ -510,16 +510,22 @@ class MacroEngine(private val onFrame: (Int, Int, Int, Int) -> Unit, private val
     private fun compile(seq: String, flip: Boolean): List<Triple<Int, Int, Long>> {
         val raw = seq.trim().uppercase().replace(",", " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
         val out = mutableListOf<Triple<Int, Int, Long>>()
+        var lastHat = 8
         for (i in raw.indices) {
             val tk = raw[i]
-            if (tk == "WAIT" || tk == "N") { out.add(Triple(0, 8, 40L)); continue }
-            var hat = 8; var btn = 0
+            if (tk == "WAIT" || tk == "N") { lastHat = 8; out.add(Triple(0, 8, 55L)); continue }
+            var hat = -1; var btn = 0
             for (p in tk.split("+")) {
                 val h = parseHat(p, flip)
                 if (h != -1) hat = h else btn = btn or parseBtns(p)
             }
-            out.add(Triple(btn, hat, if (i == raw.lastIndex && btn != 0) 40L else 39L))
-            if (btn != 0 && i < raw.lastIndex) out.add(Triple(0, 8, 38L))
+            if (hat != -1) lastHat = hat
+            val activeHat = if (hat != -1) hat else if (i == raw.lastIndex) lastHat else 8
+            if (btn != 0 && hat == -1 && lastHat != 8 && i == raw.lastIndex) {
+                out.add(Triple(0, lastHat, 25L))
+            }
+            out.add(Triple(btn, activeHat, if (btn != 0) 75L else 42L))
+            if (btn != 0 && i < raw.lastIndex) out.add(Triple(0, 8, 35L))
         }
         return out
     }
@@ -1126,7 +1132,8 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     private var editFfBtn: TextView? = null
     private var skipSeek = false
     private var modal: FrameLayout? = null
-    private var testerReadout: TextView? = null
+    private var testModeOn = false
+    private var liveHud: TextView? = null
 
     private val discoveredDevices = linkedMapOf<String, BluetoothDevice>()
     private var btModalNearbyCol: LinearLayout? = null
@@ -1173,6 +1180,12 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         root = FrameLayout(this).apply { keepScreenOn = true }
         canvas = GamepadCanvasView(this).apply { listener = this@MainActivity }
         root.addView(canvas, FrameLayout.LayoutParams(-1, -1))
+        liveHud = TextView(this).apply {
+            setTextColor(0xFF00E676.toInt()); textSize = 12f; typeface = Typeface.MONOSPACE
+            setPadding(dp(12), dp(5), dp(12), dp(5)); background = bg(0xCC0D121C.toInt(), 0x6600E676, 12f)
+            text = "TEST: Ready"; visibility = View.GONE
+        }
+        root.addView(liveHud, FrameLayout.LayoutParams(-2, -2).apply { gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
         setContentView(root)
 
         root.setOnApplyWindowInsetsListener { _, ins ->
@@ -1251,6 +1264,18 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     override fun onGamepadStateChanged(buttons: Int, hat: Int, x: Int, y: Int) {
         curButtons = buttons; curHat = hat; curX = x; curY = y
         hid?.sendGamepadReport(buttons, hat, x, y, 0)
+        if (testModeOn) updateLiveHud(buttons, hat, x, y)
+    }
+
+    private fun updateLiveHud(b: Int, h: Int, x: Int, y: Int, tag: String = "") {
+        val dir = arrayOf("U","UF","R","DF","D","DB","L","UL","•")[h.coerceIn(0, 8)]
+        val names = buildList {
+            if (b and MoveCatalog.BTN_A != 0) add("A"); if (b and MoveCatalog.BTN_B != 0) add("B")
+            if (b and MoveCatalog.BTN_C != 0) add("C/X"); if (b and MoveCatalog.BTN_D != 0) add("D/Y")
+            if (b and MoveCatalog.BTN_COIN != 0) add("COIN"); if (b and MoveCatalog.BTN_START != 0) add("START")
+        }.joinToString("+").ifEmpty { "NONE" }
+        val pfx = if (tag.isNotEmpty()) "[$tag] " else ""
+        liveHud?.text = "${pfx}Dir:$dir | Btn:$names | 0x${String.format("%04X", b)} ($x,$y)"
     }
 
     override fun onBackButtonChanged(pressed: Boolean) {
@@ -1387,12 +1412,14 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         col.addView(savRow)
 
         val togRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
-        lateinit var ffTog: TextView; lateinit var l3Tog: TextView
+        lateinit var ffTog: TextView; lateinit var l3Tog: TextView; lateinit var testTog: TextView
         fun refTogs() {
             ffTog.text = if (canvas.showFastForward) "Fast Forward (▶▶): ON" else "Show Fast Forward (▶▶): OFF"
             styleChip(ffTog, canvas.showFastForward)
             l3Tog.text = if (canvas.showL3R3) "L3 / R3: ON" else "L3 / R3: OFF"
             styleChip(l3Tog, canvas.showL3R3)
+            testTog.text = if (testModeOn) "Test: ON" else "Test: OFF"
+            styleChip(testTog, testModeOn)
         }
         ffTog = chip("") {
             canvas.showFastForward = !canvas.showFastForward
@@ -1400,9 +1427,13 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
             prefs.edit().putBoolean("show_ff", canvas.showFastForward).apply(); refTogs()
         }
         l3Tog = chip("") { canvas.showL3R3 = !canvas.showL3R3; prefs.edit().putBoolean("show_l3r3", canvas.showL3R3).apply(); refTogs() }
-        togRow.addView(ffTog); togRow.addView(l3Tog); col.addView(togRow); refTogs()
-
-        col.addView(buildLiveTesterPanel())
+        testTog = chip("") {
+            testModeOn = !testModeOn
+            liveHud?.visibility = if (testModeOn) View.VISIBLE else View.GONE
+            if (testModeOn) liveHud?.text = "TEST: Ready (Press any button)"
+            refTogs()
+        }
+        togRow.addView(ffTog); togRow.addView(l3Tog); togRow.addView(testTog); col.addView(togRow); refTogs()
 
         col.addView(title("Theme", 14f))
         val thSc = HorizontalScrollView(this); val thRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; val thChips = mutableListOf<TextView>()
