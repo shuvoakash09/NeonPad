@@ -564,6 +564,6 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         }
         box.addView(tv); box.addView(sb); return box
     }
-    private fun bg(fill: Int, strk: Int, rDp: Float) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(rDp).toFloat(); if (strk != 0) setStroke(dp(1), strk) }
+    private fun bg(fill: Int, strk: Int, rDp: Float) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(rDp.toInt()).toFloat(); if (strk != 0) setStroke(dp(1), strk) }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 }
