@@ -955,7 +955,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun onBtn(id: String, down: Boolean) {
-        if (id == "BACK") { listener?.onBackButtonChanged(down); return }
+        if (id == "BACK") { listener?.onBackButtonChanged(down); activeButtons = if (down) (activeButtons or 0x1002) else (activeButtons and 0x1002.inv()); sendState(); return }
         if (down && mode == ControllerMode.ARCADE && id.startsWith("SP")) { listener?.onTriggerMacro(id.drop(2).toInt() - 1); return }
         emit()
     }
@@ -973,7 +973,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
             "AB" -> MoveCatalog.BTN_A or MoveCatalog.BTN_B; "BC" -> MoveCatalog.BTN_B or MoveCatalog.BTN_C
             "CD" -> MoveCatalog.BTN_C or MoveCatalog.BTN_D; "ABC" -> MoveCatalog.BTN_A or MoveCatalog.BTN_B or MoveCatalog.BTN_C
             "X" -> MoveCatalog.BTN_X; "Y" -> MoveCatalog.BTN_Y; "L1" -> MoveCatalog.BTN_L1; "R1" -> MoveCatalog.BTN_R1
-            "L2" -> MoveCatalog.BTN_L2; "R2" -> MoveCatalog.BTN_R2; "SELECT" -> MoveCatalog.BTN_SELECT; "START" -> MoveCatalog.BTN_START; else -> 0
+            "L2" -> MoveCatalog.BTN_L2; "R2" -> MoveCatalog.BTN_R2; "SELECT" -> 0x0500; "START" -> 0x0A00; else -> 0
         }
         var hat = 8; var ax = 0; var ay = 0
         if (!macroLocked && stickPid != -1) {
@@ -1160,7 +1160,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     private fun syncFighter() {
         val spec = MoveCatalog.getGame(gameId)
-        canvas.selectedEdition = spec?.id ?: ""
+        val nid = spec?.id ?: ""; canvas.selectedEdition = if (canvas.selectedEdition == nid) "" else nid
         if (spec == null) {
             canvas.activeFighterCode = ""; canvas.showAbcButton = false; canvas.superLabels = listOf(null, null, null); return
         }

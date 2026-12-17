@@ -156,7 +156,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     private fun syncFighter() {
         val spec = MoveCatalog.getGame(gameId)
-        canvas.selectedEdition = spec?.id ?: ""
+        val nid = spec?.id ?: ""; canvas.selectedEdition = if (canvas.selectedEdition == nid) "" else nid
         if (spec == null) {
             canvas.activeFighterCode = ""; canvas.showAbcButton = false; canvas.superLabels = listOf(null, null, null); return
         }
