@@ -1,60 +1,79 @@
 package com.neonpad.gamepad
 
 /**
- * KOF 2002 HSDM presets. Sequences are written "facing right":  R = forward, L = back.
+ * Three-tier fighting-game macros per player codename: DM (tier 0), SDM (tier 1), HSDM (tier 2).
+ * Sequences are written "facing right":  R = forward, L = back.
  * Syntax:  <directions> + <buttons>      e.g.  "D DR R DR D DL L + AC"
  * Directions : U D L R UL UR DL DR  (also F B DF DB UF UB N, or arrows)
  * Motions    : QCF QCB HCF HCB DP RDP     Repeat: "HCB x2"
  * Buttons    : A B C D  (C = X bit, D = Y bit)
  *
- * NOTE: The character -> command assignments below are best effort. Check the in-game command list
- * and use the "Custom sequence" option (Settings > HSDM preset) to fix any character.
+ * The command lists are best effort: use "+ Create / Edit Custom Macro" in Settings to override any tier.
  */
 object MacroLibrary {
 
-    class Preset(val key: String, val seq: String)
-
-    const val CUSTOM = "CUSTOM"
-    const val DEFAULT_KEY = "K9999"
-    const val CUSTOM_EXAMPLE = "D DR R DR D DL L + AC"
-
-    private const val G1 = "D DR R DR D DL L + AC"       // Iori / Terry / Ryo / Robert / Takuma / Yamazaki
-    private const val G2 = "D DR R D DR R + AC"          // Kyo / K' / Whip / Vanessa / Seth
-    private const val G3 = "D DL L DL D DR R + BD"       // Leona / Mai / Athena / Yuri / King / Kula
-
-    val PRESETS: List<Preset> = buildList {
-        add(Preset("K9999", "L + ABCD"))                 // 7UP: Back + ABCD
-        for (n in listOf("Iori", "Terry", "Ryo", "Robert", "Takuma", "Yamazaki")) add(Preset(n, G1))
-        for (n in listOf("Kyo", "K'", "Whip", "Vanessa", "Seth")) add(Preset(n, G2))
-        for (n in listOf("Leona", "Mai", "Athena", "Yuri", "King", "Kula")) add(Preset(n, G3))
-        add(Preset("Rugal", "HCB x2 + BD"))
-        add(Preset("Clark", "HCB x2 + AC"))
-        add(Preset("Ralf", "HCB x2 + BD"))
-        add(Preset("Daimon", "HCB x2 + AC"))
-        add(Preset("Yashiro", "HCB x2 + ABCD"))
-        add(Preset("Shermie", "HCB x2 + BD"))
-        add(Preset("Chris", "HCB x2 + AC"))
-        add(Preset("Billy", "HCB x2 + BD"))
-        add(Preset("Angel", "HCB + BCD"))
-        // Special sequences (best effort - verify in the in-game command list)
-        add(Preset("Choi", "D DL L D DL L + BD"))
-        add(Preset("Chang", "D DR R DR D DL L + BD"))
-        add(Preset("Chin", "D DL L DL D DR R + AC"))
-        add(Preset("Kensou", "D DR R D DR R + BD"))
-        add(Preset("Ramon", "D DL L D DL L + AC"))
-        add(Preset("Maxima", "D DL L DL D DR R + AC"))
-        // Generic helpers
-        add(Preset("Generic QCFx2 AC", "QCF x2 + AC"))
-        add(Preset("Generic QCBx2 BD", "QCB x2 + BD"))
-        add(Preset("Generic HCFx2 AC", "HCF x2 + AC"))
+    class Player(val code: String, val dm: String, val sdm: String, val hsdm: String) {
+        fun seq(tier: Int): String = when (tier) {
+            0 -> dm
+            1 -> sdm
+            else -> hsdm
+        }
     }
 
-    fun find(key: String): Preset? = PRESETS.firstOrNull { it.key == key }
+    const val CUSTOM = "CUSTOM"
+    const val DEFAULT_CODE = "K-99"
+    const val CUSTOM_EXAMPLE = "D DR R DR D DL L + AC"
+    val TIER_NAMES = arrayOf("DM", "SDM", "HSDM")
 
-    fun sequenceFor(key: String, custom: String): String =
-        if (key == CUSTOM) custom else (find(key)?.seq ?: PRESETS[0].seq)
+    private const val G1 = "D DR R DR D DL L + AC"
+    private const val G2 = "D DR R D DR R + AC"
+    private const val G3 = "D DL L DL D DR R + BD"
 
-    fun stepsFor(key: String, custom: String): List<GamepadEngine.MacroStep>? = parse(sequenceFor(key, custom))
+    val PLAYERS: List<Player> = listOf(
+        Player("K-99", "QCF + AC", "QCB x2 + AC", "L + ABCD"),
+        Player("IOR", "QCB + AC", "QCB x2 + BD", G1),
+        Player("KYO", "QCF + AC", "QCF x2 + BD", G2),
+        Player("RUG", "HCB + AC", "HCB + BD", "HCB x2 + BD"),
+        Player("TER", "QCB + AC", "QCB x2 + BD", G1),
+        Player("MAI", "QCF + BD", "QCB x2 + AC", G3),
+        Player("ATH", "QCF + BD", "QCB x2 + AC", G3),
+        Player("KIM", "QCF + AC", "DP + BD", "QCF x2 + AC"),
+        Player("BEN", "QCF + AC", "QCF x2 + AC", "D DR R DR D DL L + BD"),
+        Player("DAI", "HCB + AC", "HCB + BD", "HCB x2 + AC"),
+        Player("RYO", "QCB + AC", "QCB x2 + BD", G1),
+        Player("ROB", "QCB + AC", "QCB x2 + BD", G1),
+        Player("YUR", "QCF + BD", "QCB x2 + AC", G3),
+        Player("LEO", "QCF + BD", "QCB x2 + AC", G3),
+        Player("RAL", "HCB + AC", "HCB + BD", "HCB x2 + BD"),
+        Player("CLK", "HCB + AC", "HCB + BD", "HCB x2 + AC"),
+        Player("CHR", "HCB + AC", "HCB + BD", "HCB x2 + AC"),
+        Player("SHR", "HCB + AC", "HCB + BD", "HCB x2 + BD"),
+        Player("YSH", "HCB + AC", "HCB + BD", "HCB x2 + ABCD"),
+        Player("VAN", "QCF + AC", "QCF x2 + BD", G2),
+        Player("RAM", "QCB + BD", "QCF x2 + BD", "D DL L D DL L + AC"),
+        Player("ANG", "QCB + AC", "QCB x2 + BD", "HCB + BCD"),
+        Player("KUL", "QCF + BD", "QCB x2 + AC", G3),
+        Player("WHP", "QCF + AC", "QCF x2 + BD", G2),
+        Player("MAX", "QCF + BD", "HCB + AC", "D DL L DL D DR R + AC"),
+        Player("GEE", "QCB + AC", "HCB + BD", "D DR R D DR R + BD"),
+        Player("KRA", "QCF + BD", "HCB + BD", "HCB x2 + ABCD"),
+        Player("MRB", "QCF + AC", "QCF x2 + BD", "HCB x2 + AC"),
+        Player("RYU", "QCF + AC", "QCF x2 + AC", "QCF x2 + ABCD"),
+        Player("KEN", "DP + AC", "QCF x2 + AC", "QCF x2 + BD"),
+        Player("AKU", "QCF + BD", "QCF x2 + BD", "D DR R D DR R + ABCD")
+    )
+
+    fun find(code: String): Player? = PLAYERS.firstOrNull { it.code == code }
+
+    /** custom = the three user sequences (DM, SDM, HSDM) used when code == CUSTOM. */
+    fun sequenceFor(code: String, tier: Int, custom: Array<String>): String =
+        if (code == CUSTOM) custom.getOrElse(tier) { "" } else (find(code) ?: PLAYERS[0]).seq(tier)
+
+    fun stepsFor(code: String, tier: Int, custom: Array<String>): List<GamepadEngine.MacroStep>? {
+        val s = sequenceFor(code, tier, custom)
+        if (s.isBlank()) return null
+        return parse(s)
+    }
 
     private val ARROWS = mapOf(
         "U" to "\u2191", "D" to "\u2193", "L" to "\u2190", "R" to "\u2192",

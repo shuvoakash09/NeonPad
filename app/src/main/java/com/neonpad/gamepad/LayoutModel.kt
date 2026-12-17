@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 enum class Mode { STANDARD, KOF }
-enum class Kind { DPAD, JOY, BUTTON, HSDM, FLIP }
+enum class Kind { DPAD, JOY, BUTTON, MACRO, FLIP }
 enum class Role { DIR, FACE, SHOULDER, SYSTEM, MACRO }
 
 /** HID button bits (bit N of the 16-bit button field). */
@@ -14,20 +14,19 @@ object Btn {
     const val C = 1 shl 2          // spare
     const val X = 1 shl 3
     const val Y = 1 shl 4
-    const val Z = 1 shl 5          // spare - used for FAST FORWARD hotkey
+    const val Z = 1 shl 5          // spare
     const val L1 = 1 shl 6
     const val R1 = 1 shl 7
     const val L2 = 1 shl 8
     const val R2 = 1 shl 9
     const val SELECT = 1 shl 10
     const val START = 1 shl 11
-    const val HK_SAVE = 1 shl 12   // emulator hotkey: SAVE STATE
+    const val BACK = 1 shl 12      // Back / Pause / Menu (Android BUTTON_MODE)
     const val L3 = 1 shl 13
     const val R3 = 1 shl 14
-    const val HK_LOAD = 1 shl 15   // emulator hotkey: LOAD STATE
-    const val HK_FF = Z            // emulator hotkey: FAST FORWARD
+    const val SPARE15 = 1 shl 15
 
-    val NAMES = arrayOf("A", "B", "C", "X", "Y", "FF", "L1", "R1", "L2", "R2", "SEL", "START", "SAVE", "L3", "R3", "LOAD")
+    val NAMES = arrayOf("A", "B", "C", "X", "Y", "Z", "L1", "R1", "L2", "R2", "SEL", "START", "BACK", "L3", "R3", "B15")
 }
 
 /** Direction bitmask helpers. */
@@ -61,6 +60,7 @@ object Dir {
 /**
  * Static definition of a control. x/y are normalized (0..1) centre positions inside the safe area,
  * size is the control height as a fraction of the safe-area height.
+ * For Kind.MACRO the [mask] field holds the macro tier: 0 = DM, 1 = SDM, 2 = HSDM.
  */
 class ControlDef(
     val id: String,
@@ -79,8 +79,12 @@ class ControlDef(
 
 object Controls {
 
-    private fun coin() = ControlDef("coin", "COIN", Kind.BUTTON, Role.SYSTEM, Btn.SELECT, 0.095f, 2.3f, 0.43f, 0.07f)
-    private fun start() = ControlDef("start", "START", Kind.BUTTON, Role.SYSTEM, Btn.START, 0.095f, 2.3f, 0.57f, 0.07f)
+    private fun sys(id: String, label: String, mask: Int, x: Float) =
+        ControlDef(id, label, Kind.BUTTON, Role.SYSTEM, mask, 0.085f, 2.3f, x, 0.09f)
+
+    private fun back() = sys("back", "BACK", Btn.BACK, 0.40f)
+    private fun coin() = sys("coin", "COIN", Btn.SELECT, 0.50f)
+    private fun start() = sys("start", "START", Btn.START, 0.60f)
 
     val STANDARD: List<ControlDef> = listOf(
         ControlDef("dpad", "D-PAD", Kind.DPAD, Role.DIR, 0, 0.52f, 1f, 0.14f, 0.66f),
@@ -94,6 +98,7 @@ object Controls {
         ControlDef("r2", "R2", Kind.BUTTON, Role.SHOULDER, Btn.R2, 0.12f, 1.7f, 0.935f, 0.24f),
         ControlDef("l3", "L3", Kind.BUTTON, Role.SHOULDER, Btn.L3, 0.13f, 1f, 0.30f, 0.80f, visible = false),
         ControlDef("r3", "R3", Kind.BUTTON, Role.SHOULDER, Btn.R3, 0.13f, 1f, 0.70f, 0.80f, visible = false),
+        back(),
         coin(),
         start()
     )
@@ -104,11 +109,14 @@ object Controls {
         ControlDef("kb", "B", Kind.BUTTON, Role.FACE, Btn.B, 0.21f, 1f, 0.69f, 0.72f, faceIdx = 1),
         ControlDef("kc", "C", Kind.BUTTON, Role.FACE, Btn.X, 0.21f, 1f, 0.80f, 0.66f, faceIdx = 2),
         ControlDef("kd", "D", Kind.BUTTON, Role.FACE, Btn.Y, 0.21f, 1f, 0.91f, 0.60f, faceIdx = 3),
-        ControlDef("kab", "AB", Kind.BUTTON, Role.FACE, Btn.A or Btn.B, 0.12f, 1f, 0.635f, 0.58f, visible = false),
-        ControlDef("kbc", "BC", Kind.BUTTON, Role.FACE, Btn.B or Btn.X, 0.12f, 1f, 0.745f, 0.52f, visible = false),
-        ControlDef("kcd", "CD", Kind.BUTTON, Role.FACE, Btn.X or Btn.Y, 0.12f, 1f, 0.855f, 0.46f, visible = false),
-        ControlDef("hsdm", "HSDM", Kind.HSDM, Role.MACRO, 0, 0.21f, 1f, 0.42f, 0.74f, color = 6),
-        ControlDef("flip", "FLIP", Kind.FLIP, Role.MACRO, 0, 0.11f, 1f, 0.42f, 0.50f),
+        ControlDef("kab", "AB", Kind.BUTTON, Role.FACE, Btn.A or Btn.B, 0.12f, 1f, 0.635f, 0.58f),
+        ControlDef("kbc", "BC", Kind.BUTTON, Role.FACE, Btn.B or Btn.X, 0.12f, 1f, 0.745f, 0.52f),
+        ControlDef("kcd", "CD", Kind.BUTTON, Role.FACE, Btn.X or Btn.Y, 0.12f, 1f, 0.855f, 0.46f),
+        ControlDef("dm", "DM", Kind.MACRO, Role.MACRO, 0, 0.17f, 1f, 0.42f, 0.76f, color = 0),
+        ControlDef("sdm", "SDM", Kind.MACRO, Role.MACRO, 1, 0.17f, 1f, 0.42f, 0.56f, color = 1),
+        ControlDef("hsdm", "HSDM", Kind.MACRO, Role.MACRO, 2, 0.17f, 1f, 0.42f, 0.36f, color = 6),
+        ControlDef("flip", "FLIP", Kind.FLIP, Role.MACRO, 0, 0.11f, 1f, 0.48f, 0.92f, visible = false),
+        back(),
         coin(),
         start()
     )
@@ -158,7 +166,7 @@ class ControlSpec(
     }
 }
 
-/** A complete layout profile (both modes + global sliders + theme). */
+/** A complete layout profile (both modes + global values + background theme). */
 class Profile(
     var standard: MutableList<ControlSpec> = Controls.defaults(Mode.STANDARD),
     var kof: MutableList<ControlSpec> = Controls.defaults(Mode.KOF),
@@ -184,7 +192,7 @@ class Profile(
         for (s in kof) k.put(s.toJson())
         return JSONObject()
             .put("app", "NeonPad")
-            .put("version", 1)
+            .put("version", VERSION)
             .put("theme", theme)
             .put("haptic", haptic)
             .put("deadzone", deadzone.toDouble())
@@ -195,6 +203,8 @@ class Profile(
     }
 
     companion object {
+        const val VERSION = 2
+
         private fun merge(arr: JSONArray?, mode: Mode): MutableList<ControlSpec> {
             val byId = HashMap<String, JSONObject>()
             if (arr != null) {
@@ -212,10 +222,14 @@ class Profile(
         /** Throws IllegalArgumentException when the JSON is not a NeonPad layout. */
         fun fromJson(o: JSONObject): Profile {
             if (!o.has("standard") && !o.has("kof")) throw IllegalArgumentException("Not a NeonPad layout")
+            val ver = o.optInt("version", 1)
+            // Layouts saved by version 1 used a different control set: start those from the new defaults.
+            val std = if (ver >= 2) merge(o.optJSONArray("standard"), Mode.STANDARD) else Controls.defaults(Mode.STANDARD)
+            val kof = if (ver >= 2) merge(o.optJSONArray("kof"), Mode.KOF) else Controls.defaults(Mode.KOF)
             return Profile(
-                merge(o.optJSONArray("standard"), Mode.STANDARD),
-                merge(o.optJSONArray("kof"), Mode.KOF),
-                o.optInt("theme", 0).coerceIn(0, 3),
+                std,
+                kof,
+                if (ver >= 2) o.optInt("theme", 0).coerceIn(0, 4) else 0,
                 o.optInt("haptic", 60).coerceIn(0, 100),
                 o.optDouble("deadzone", 0.08).toFloat().coerceIn(0f, 0.4f),
                 o.optDouble("sensitivity", 1.0).toFloat().coerceIn(0.5f, 2f),

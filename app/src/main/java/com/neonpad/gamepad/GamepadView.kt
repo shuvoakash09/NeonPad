@@ -1,12 +1,17 @@
 package com.neonpad.gamepad
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.CornerPathEffect
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.View
@@ -15,18 +20,16 @@ import kotlin.math.hypot
 import kotlin.math.max
 
 /**
- * One custom view draws and handles every control (cheap on RAM, zero allocations while drawing).
- * Touch handling: true multi-touch, historical samples are replayed so fast diagonal slides are never
- * skipped, and buttons/joystick react on ACTION_DOWN / ACTION_UP with no gesture delay.
+ * One custom view draws and handles every control (cheap on RAM, no allocations while drawing).
+ * Visual style: iOS frosted glass (translucent multi-stop fill, top specular highlight, neon glow on touch).
+ * Touch: true multi-touch, historical samples are replayed so fast diagonal slides are never skipped.
  */
 class GamepadView(context: Context) : View(context) {
 
     interface Host {
-        fun onBackTap()
         fun onLedTap()
         fun onSettingsTap()
-        fun onHsdmPress()
-        fun onHsdmLongPress()
+        fun onMacroPress(tier: Int)
         fun onFlipPress()
         fun onSelectionChanged(def: ControlDef?, spec: ControlSpec?)
         fun onLayoutEdited()
@@ -44,6 +47,10 @@ class GamepadView(context: Context) : View(context) {
         var ky = 0f
         val path = Path()
         var effect: CornerPathEffect? = null
+        var body: Shader? = null
+        var gloss: Shader? = null
+        var knob: Shader? = null
+        val glossRect = RectF()
     }
 
     // ------------------------------------------------------------------ public state
@@ -56,6 +63,7 @@ class GamepadView(context: Context) : View(context) {
             field = value
             selectedId = null
             rebuild()
+            buildBackground()
             host?.onSelectionChanged(null, null)
         }
 
@@ -92,18 +100,25 @@ class GamepadView(context: Context) : View(context) {
             invalidate()
         }
 
-    var hsdmLabel: String = "K9999"
+    /** Codename of the selected player, shown under DM / SDM / HSDM. */
+    var playerLabel: String = "K-99"
         set(value) {
             field = value
             invalidate()
         }
 
     private var ledOn = false
-    private var statusText = ""
 
-    fun setStatus(connected: Boolean, text: String) {
+    fun setStatus(connected: Boolean) {
         ledOn = connected
-        statusText = text
+        invalidate()
+    }
+
+    /** Call after the background theme (or colours) changed. */
+    fun applyTheme() {
+        buildBackground()
+        for (c in ctls) shade(c)
+        buildFixed()
         invalidate()
     }
 
@@ -123,15 +138,6 @@ class GamepadView(context: Context) : View(context) {
     private var dragDX = 0f
     private var dragDY = 0f
 
-    private var longCtl: Ctl? = null
-    private val longPress = Runnable {
-        val c = longCtl
-        if (c != null && c.pointer != -1) {
-            longCtl = null
-            host?.onHsdmLongPress()
-        }
-    }
-
     private var insL = 0
     private var insT = 0
     private var insR = 0
@@ -141,11 +147,15 @@ class GamepadView(context: Context) : View(context) {
     private var sw = 1f
     private var sh = 1f
 
-    private val backRect = RectF()
     private val gearRect = RectF()
     private val ledRect = RectF()
+    private var gearBody: Shader? = null
+    private var gearGloss: Shader? = null
+    private var bgBitmap: Bitmap? = null
 
+    private val bgPaint = Paint()
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val hi = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
@@ -157,6 +167,10 @@ class GamepadView(context: Context) : View(context) {
     }
     private val rect = RectF()
     private val tmp = Path()
+
+    init {
+        keepScreenOn = true
+    }
 
     // ------------------------------------------------------------------ build / layout
 
@@ -184,6 +198,7 @@ class GamepadView(context: Context) : View(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         relayout()
+        buildBackground()
     }
 
     private fun relayout() {
@@ -192,13 +207,14 @@ class GamepadView(context: Context) : View(context) {
         sw = max(1f, (width - insL - insR).toFloat())
         sh = max(1f, (height - insT - insB).toFloat())
         for (c in ctls) place(c)
-        val m = 8f * dens
-        val top = st + 5f * dens
-        backRect.set(sl + m, top + dens, sl + m + 64f * dens, top + dens + 34f * dens)
-        val gs = 38f * dens
+        val m = 12f * dens
+        val gs = 34f * dens
+        val top = st + m * 0.6f
         gearRect.set(sl + sw - m - gs, top, sl + sw - m, top + gs)
-        val ls = 26f * dens
-        ledRect.set(gearRect.left - 10f * dens - ls, top + (gs - ls) / 2f, gearRect.left - 10f * dens, top + (gs + ls) / 2f)
+        val ls = 10f * dens
+        val gy = gearRect.centerY()
+        ledRect.set(gearRect.left - 14f * dens - ls, gy - ls / 2f, gearRect.left - 14f * dens, gy + ls / 2f)
+        buildFixed()
     }
 
     private fun place(c: Ctl) {
@@ -208,6 +224,7 @@ class GamepadView(context: Context) : View(context) {
         c.cx = sl + c.spec.x * sw
         c.cy = st + c.spec.y * sh
         if (c.def.kind == Kind.DPAD) buildCross(c)
+        shade(c)
     }
 
     private fun buildCross(c: Ctl) {
@@ -233,7 +250,45 @@ class GamepadView(context: Context) : View(context) {
         c.effect = CornerPathEffect(l * 0.12f)
     }
 
-    // ------------------------------------------------------------------ selection API (edit panel)
+    /** Builds the cached glass shaders of one control (position / colour dependent). */
+    private fun shade(c: Ctl) {
+        val base = colorFor(c)
+        val top = c.cy - c.h / 2f
+        val bot = c.cy + c.h / 2f
+        c.body = LinearGradient(
+            0f, top, 0f, bot,
+            intArrayOf(argb(Color.WHITE, 0.22f), argb(base, 0.10f), argb(base, 0.24f)),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+        )
+        val r = c.h / 2f
+        if (c.def.kind == Kind.DPAD) {
+            c.glossRect.set(c.cx - c.w / 2f, c.cy - c.w / 2f, c.cx + c.w / 2f, c.cy - c.w * 0.08f)
+        } else if (c.def.aspect == 1f) {
+            c.glossRect.set(c.cx - r * 0.76f, c.cy - r * 0.93f, c.cx + r * 0.76f, c.cy - r * 0.12f)
+        } else {
+            c.glossRect.set(c.cx - c.w / 2f + c.h * 0.14f, top + c.h * 0.07f, c.cx + c.w / 2f - c.h * 0.14f, c.cy - c.h * 0.02f)
+        }
+        c.gloss = LinearGradient(0f, c.glossRect.top, 0f, c.glossRect.bottom, 0x55FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+        if (c.def.kind == Kind.JOY) {
+            val kr = r * 0.30f
+            c.knob = RadialGradient(
+                -kr * 0.3f, -kr * 0.35f, kr * 1.25f,
+                intArrayOf(0xA0FFFFFF.toInt(), argb(base, 0.40f), argb(base, 0.14f)),
+                floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+            )
+        }
+    }
+
+    private fun buildFixed() {
+        val g = gearRect
+        gearBody = LinearGradient(
+            0f, g.top, 0f, g.bottom,
+            intArrayOf(0x40FFFFFF, 0x14FFFFFF, 0x26FFFFFF), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+        )
+        gearGloss = LinearGradient(0f, g.top, 0f, g.centerY(), 0x55FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+    }
+
+    // ------------------------------------------------------------------ selection API (edit bar)
 
     private fun selectedCtl(): Ctl? {
         val id = selectedId ?: return null
@@ -264,6 +319,16 @@ class GamepadView(context: Context) : View(context) {
 
     private fun argb(color: Int, a: Float): Int =
         (color and 0x00FFFFFF) or ((a.coerceIn(0f, 1f) * 255f).toInt() shl 24)
+
+    private fun lighten(color: Int): Int {
+        val r = (color shr 16) and 0xFF
+        val g = (color shr 8) and 0xFF
+        val b = color and 0xFF
+        val nr = r + ((255 - r) * 0.45f).toInt()
+        val ng = g + ((255 - g) * 0.45f).toInt()
+        val nb = b + ((255 - b) * 0.45f).toInt()
+        return (0xFF shl 24) or (nr shl 16) or (ng shl 8) or nb
+    }
 
     private fun glowCircle(cv: Canvas, x: Float, y: Float, r: Float, color: Int, a: Float, w: Float) {
         stroke.pathEffect = null
@@ -323,21 +388,192 @@ class GamepadView(context: Context) : View(context) {
         cv.drawPath(tmp, fill)
     }
 
+    // ------------------------------------------------------------------ procedural backgrounds
+
+    private fun buildBackground() {
+        bgBitmap?.recycle()
+        bgBitmap = null
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0 || profile.theme == 4) return
+        val bm = try {
+            Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565)
+        } catch (t: Throwable) {
+            return
+        }
+        try {
+            val c = Canvas(bm)
+            when (profile.theme) {
+                0 -> bgGrid(c, w.toFloat(), h.toFloat())
+                1 -> bgKevlar(c, w.toFloat(), h.toFloat())
+                2 -> bgSynth(c, w.toFloat(), h.toFloat())
+                else -> bgSteel(c, w.toFloat(), h.toFloat())
+            }
+            bgBitmap = bm
+        } catch (t: Throwable) {
+            bm.recycle()
+        }
+    }
+
+    private fun bgGrid(c: Canvas, w: Float, h: Float) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(0f, 0f, 0f, h, 0xFF02040A.toInt(), 0xFF0B1226.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w, h, p)
+        p.shader = null
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = max(1f, dens * 0.8f)
+        val step = 34f * dens
+        var i = 0
+        var x = 0f
+        while (x <= w) {
+            p.color = if (i % 4 == 0) 0x3300F0FF else 0x1500F0FF
+            c.drawLine(x, 0f, x, h, p)
+            x += step
+            i++
+        }
+        i = 0
+        var y = 0f
+        while (y <= h) {
+            p.color = if (i % 4 == 0) 0x3300F0FF else 0x1500F0FF
+            c.drawLine(0f, y, w, y, p)
+            y += step
+            i++
+        }
+        p.style = Paint.Style.FILL
+        p.shader = RadialGradient(w / 2f, h * 1.05f, h * 0.95f, 0x40FF2BD6, 0x00FF2BD6, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w, h, p)
+    }
+
+    private fun bgKevlar(c: Canvas, w: Float, h: Float) {
+        val t = max(4, (3f * dens).toInt()) * 2
+        val tile = Bitmap.createBitmap(t, t, Bitmap.Config.RGB_565)
+        val tc = Canvas(tile)
+        val b = t / 2f
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG)
+        tp.color = 0xFF0B0C0F.toInt()
+        tc.drawRect(0f, 0f, t.toFloat(), t.toFloat(), tp)
+        val light = intArrayOf(0xFF23262D.toInt(), 0xFF0F1013.toInt())
+        val dark = intArrayOf(0xFF0F1013.toInt(), 0xFF1A1C21.toInt())
+        for (k in 0 until 4) {
+            val bx = (k % 2) * b
+            val by = (k / 2) * b
+            val diag = (k % 2) == (k / 2)
+            val cols = if (diag) light else dark
+            tp.shader = LinearGradient(0f, by, 0f, by + b, cols[0], cols[1], Shader.TileMode.CLAMP)
+            tc.drawRect(bx, by, bx + b, by + b, tp)
+        }
+        tp.shader = null
+        val p = Paint()
+        p.shader = BitmapShader(tile, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
+        c.drawRect(0f, 0f, w, h, p)
+        tile.recycle()
+        val v = Paint(Paint.ANTI_ALIAS_FLAG)
+        v.shader = RadialGradient(
+            w / 2f, h / 2f, max(w, h) * 0.75f, 0x00000000, 0xB0000000.toInt(), Shader.TileMode.CLAMP
+        )
+        c.drawRect(0f, 0f, w, h, v)
+    }
+
+    private fun bgSynth(c: Canvas, w: Float, h: Float) {
+        val hz = h * 0.58f
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(
+            0f, 0f, 0f, hz,
+            intArrayOf(0xFF07000F.toInt(), 0xFF240A45.toInt(), 0xFF8A1E8F.toInt()),
+            floatArrayOf(0f, 0.65f, 1f), Shader.TileMode.CLAMP
+        )
+        c.drawRect(0f, 0f, w, hz, p)
+        p.shader = LinearGradient(0f, hz, 0f, h, 0xFF14002A.toInt(), 0xFF05000A.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, hz, w, h, p)
+
+        // sun with scan-line cuts
+        val sr = h * 0.26f
+        val scy = hz - sr * 0.35f
+        c.save()
+        c.clipRect(0f, 0f, w, hz)
+        p.shader = LinearGradient(0f, scy - sr, 0f, scy + sr, 0xFFFFC400.toInt(), 0xFFFF2BD6.toInt(), Shader.TileMode.CLAMP)
+        c.drawCircle(w / 2f, scy, sr, p)
+        p.shader = null
+        p.color = 0xFF2A0A4A.toInt()
+        for (k in 1..4) {
+            val yy = scy + k * sr * 0.17f
+            c.drawRect(w / 2f - sr, yy, w / 2f + sr, yy + k * dens * 1.3f, p)
+        }
+        c.restore()
+
+        // horizon glow
+        p.shader = LinearGradient(
+            0f, hz - h * 0.05f, 0f, hz + h * 0.03f,
+            intArrayOf(0x00FF2BD6, 0x66FF2BD6, 0x00FF2BD6), floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP
+        )
+        c.drawRect(0f, hz - h * 0.05f, w, hz + h * 0.03f, p)
+        p.shader = null
+
+        // perspective grid
+        c.save()
+        c.clipRect(0f, hz, w, h)
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = max(1f, dens * 1.1f)
+        p.color = 0x99FF2BD6.toInt()
+        for (k in 1..10) {
+            val f = k / 10f
+            val y = hz + (h - hz) * f * f
+            c.drawLine(0f, y, w, y, p)
+        }
+        for (i in -12..12) {
+            c.drawLine(w / 2f + i * w * 0.012f, hz, w / 2f + i * w * 0.14f, h, p)
+        }
+        c.restore()
+    }
+
+    private fun bgSteel(c: Canvas, w: Float, h: Float) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(
+            0f, 0f, 0f, h,
+            intArrayOf(0xFF2B3039.toInt(), 0xFF14181E.toInt(), 0xFF1D222A.toInt()),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+        )
+        c.drawRect(0f, 0f, w, h, p)
+        p.shader = null
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 1f
+        val rnd = java.util.Random(7)
+        var y = 0f
+        while (y < h) {
+            p.color = if (rnd.nextInt(3) == 0) 0x18FFFFFF else 0x12000000
+            c.drawLine(0f, y, w, y, p)
+            y += 2f
+        }
+        p.style = Paint.Style.FILL
+        val m = 18f * dens
+        val rs = 5f * dens
+        for (k in 0 until 4) {
+            val x = if (k % 2 == 0) m else w - m
+            val yy = if (k < 2) m else h - m
+            p.shader = RadialGradient(x - rs * 0.3f, yy - rs * 0.3f, rs * 1.3f, 0xFFC9CED6.toInt(), 0xFF3A4048.toInt(), Shader.TileMode.CLAMP)
+            c.drawCircle(x, yy, rs, p)
+            p.shader = null
+            p.style = Paint.Style.STROKE
+            p.strokeWidth = max(1f, dens)
+            p.color = 0xAA1A1D22.toInt()
+            c.drawLine(x - rs * 0.6f, yy + rs * 0.3f, x + rs * 0.6f, yy - rs * 0.3f, p)
+            p.style = Paint.Style.FILL
+        }
+        p.shader = RadialGradient(w / 2f, h / 2f, max(w, h) * 0.8f, 0x00000000, 0x99000000.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w, h, p)
+    }
+
     // ------------------------------------------------------------------ drawing
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(Color.BLACK)
+        val bg = bgBitmap
+        if (bg != null) canvas.drawBitmap(bg, 0f, 0f, bgPaint) else canvas.drawColor(Color.BLACK)
         for (c in ctls) {
             if (!c.spec.visible && !editMode) continue
             drawControl(canvas, c)
         }
         drawFixed(canvas)
         if (inputTester) drawTester(canvas)
-        if (editMode) {
-            txt.textSize = 11f * dens
-            txt.color = 0xFF888888.toInt()
-            canvas.drawText("EDIT MODE  -  drag to move, tap to select (dashed = hidden)", sl + sw / 2f, st + sh - 10f * dens, txt)
-        }
     }
 
     private fun drawControl(cv: Canvas, c: Ctl) {
@@ -360,25 +596,65 @@ class GamepadView(context: Context) : View(context) {
         }
     }
 
-    private fun drawKey(cv: Canvas, c: Ctl, base: Int, a: Float) {
+    private fun strokeShape(cv: Canvas, circle: Boolean, c: Ctl) {
+        val r = c.h / 2f
+        if (circle) cv.drawCircle(c.cx, c.cy, r, stroke) else cv.drawRoundRect(rect, r, r, stroke)
+    }
+
+    /** Frosted glass body shared by round keys, pills, macro and flip buttons. */
+    private fun drawGlassBody(cv: Canvas, c: Ctl, base: Int, a: Float) {
         val circle = c.def.aspect == 1f
         val r = c.h / 2f
-        fill.pathEffect = null
-        fill.color = argb(base, if (c.pressed) a * 0.55f else a * 0.10f)
-        if (circle) {
-            cv.drawCircle(c.cx, c.cy, r, fill)
-            glowCircle(cv, c.cx, c.cy, r, base, a, 2.2f * dens)
-        } else {
-            rect.set(c.cx - c.w / 2f, c.cy - c.h / 2f, c.cx + c.w / 2f, c.cy + c.h / 2f)
-            cv.drawRoundRect(rect, r, r, fill)
-            glowRect(cv, rect, r, base, a, 2.2f * dens)
+        rect.set(c.cx - c.w / 2f, c.cy - c.h / 2f, c.cx + c.w / 2f, c.cy + c.h / 2f)
+
+        fill.shader = c.body
+        fill.alpha = (a * 255f).toInt()
+        if (circle) cv.drawCircle(c.cx, c.cy, r, fill) else cv.drawRoundRect(rect, r, r, fill)
+        fill.shader = null
+
+        if (c.pressed) {
+            fill.color = argb(base, 0.38f * a)
+            if (circle) cv.drawCircle(c.cx, c.cy, r, fill) else cv.drawRoundRect(rect, r, r, fill)
         }
-        val textColor = if (c.pressed) Color.WHITE else argb(base, max(a, 0.75f))
-        if (c.def.kind == Kind.HSDM) {
-            drawLabel(cv, "HSDM", c.cx, c.cy - c.h * 0.08f, c.h * 0.26f, textColor)
-            val sub = hsdmLabel
-            val size = if (sub.length > 8) c.h * 0.11f else c.h * 0.14f
-            drawLabel(cv, sub, c.cx, c.cy + c.h * 0.23f, size, argb(base, max(a, 0.6f)))
+
+        hi.shader = c.gloss
+        hi.alpha = (a * 255f).toInt()
+        if (circle) cv.drawOval(c.glossRect, hi) else cv.drawRoundRect(c.glossRect, c.h * 0.35f, c.h * 0.35f, hi)
+
+        stroke.pathEffect = null
+        if (c.pressed) {
+            if (circle) glowCircle(cv, c.cx, c.cy, r, base, 1f, 2.2f * dens) else glowRect(cv, rect, r, base, 1f, 2.2f * dens)
+        } else {
+            stroke.strokeWidth = 5f * dens
+            stroke.color = argb(base, 0.07f * a)
+            strokeShape(cv, circle, c)
+            stroke.strokeWidth = 1.3f * dens
+            stroke.color = argb(base, 0.60f * a)
+            strokeShape(cv, circle, c)
+        }
+
+        val inset = 1.8f * dens
+        stroke.strokeWidth = dens
+        stroke.color = argb(Color.WHITE, 0.28f * a)
+        if (circle) {
+            cv.drawCircle(c.cx, c.cy, r - inset, stroke)
+        } else {
+            rect.inset(inset, inset)
+            cv.drawRoundRect(rect, r - inset, r - inset, stroke)
+        }
+    }
+
+    private fun drawKey(cv: Canvas, c: Ctl, base: Int, a: Float) {
+        drawGlassBody(cv, c, base, a)
+        val circle = c.def.aspect == 1f
+        val textColor = if (c.pressed) Color.WHITE else argb(lighten(base), max(a, 0.85f))
+        if (c.def.kind == Kind.MACRO) {
+            val len = c.def.label.length
+            val size = if (len <= 2) c.h * 0.30f else if (len == 3) c.h * 0.26f else c.h * 0.22f
+            drawLabel(cv, c.def.label, c.cx, c.cy - c.h * 0.07f, size, textColor)
+            val sub = playerLabel
+            val ss = if (sub.length > 4) c.h * 0.11f else c.h * 0.14f
+            drawLabel(cv, sub, c.cx, c.cy + c.h * 0.24f, ss, argb(Color.WHITE, 0.60f * max(a, 0.6f)))
         } else {
             val len = c.def.label.length
             val size = if (!circle) c.h * 0.38f else if (len <= 1) c.h * 0.46f else if (len == 2) c.h * 0.36f else c.h * 0.28f
@@ -389,108 +665,169 @@ class GamepadView(context: Context) : View(context) {
         }
     }
 
-    private fun drawDpad(cv: Canvas, c: Ctl, base: Int, a: Float) {
-        fill.color = argb(base, a * 0.08f)
-        fill.pathEffect = c.effect
-        cv.drawPath(c.path, fill)
-        fill.pathEffect = null
-        glowPath(cv, c.path, base, a, 2.2f * dens, c.effect)
-        val l = c.w / 2f
-        val d = l * 0.68f
-        val s = l * 0.16f
-        for (i in 0 until 4) {
-            val on = (c.dir and DIR4[i]) != 0
-            fill.color = argb(base, if (on) 1f else a * 0.45f)
-            tri(cv, c.cx + DX4[i] * d, c.cy + DY4[i] * d, DX4[i], DY4[i], s)
-        }
-        fill.color = argb(base, a * 0.30f)
-        cv.drawCircle(c.cx, c.cy, l * 0.09f, fill)
-    }
-
-    private fun drawJoy(cv: Canvas, c: Ctl, base: Int, a: Float) {
-        val r = c.w / 2f
-        fill.pathEffect = null
-        fill.color = argb(base, a * 0.05f)
-        cv.drawCircle(c.cx, c.cy, r, fill)
-        glowCircle(cv, c.cx, c.cy, r, base, a, 2.4f * dens)
-        stroke.pathEffect = null
-        stroke.strokeWidth = 1.2f * dens
-        stroke.color = argb(base, a * 0.35f)
-        cv.drawCircle(c.cx, c.cy, r * 0.62f, stroke)
-        val dz = (profile.deadzone / max(0.5f, profile.sensitivity)) * r
-        stroke.color = argb(base, a * 0.25f)
-        cv.drawCircle(c.cx, c.cy, max(dz, 3f * dens), stroke)
-        for (i in 0 until 8) {
-            val on = c.dir == JBIT[i]
-            fill.color = argb(base, if (on) 1f else a * 0.45f)
-            cv.drawCircle(c.cx + JX[i] * r * 0.82f, c.cy + JY[i] * r * 0.82f, r * (if (on) 0.06f else 0.035f), fill)
-        }
-        val kr = r * 0.30f
-        fill.color = argb(base, if (c.pointer != -1) a * 0.55f else a * 0.18f)
-        cv.drawCircle(c.cx + c.kx, c.cy + c.ky, kr, fill)
-        glowCircle(cv, c.cx + c.kx, c.cy + c.ky, kr, base, a, 2f * dens)
-    }
-
     private fun drawFlip(cv: Canvas, c: Ctl, base: Int, a: Float) {
-        val r = c.h / 2f
-        fill.pathEffect = null
-        fill.color = argb(base, if (c.pressed) a * 0.55f else a * 0.10f)
-        cv.drawCircle(c.cx, c.cy, r, fill)
-        glowCircle(cv, c.cx, c.cy, r, base, a, 2.2f * dens)
+        drawGlassBody(cv, c, base, a)
         val ax = c.w * 0.24f
         val dy = c.h * 0.13f
         val hd = c.w * 0.09f
         stroke.pathEffect = null
         stroke.strokeWidth = 2f * dens
-        // top arrow  ->  (facing right)
-        stroke.color = argb(base, if (!facingLeft) 1f else a * 0.4f)
+        val lb = lighten(base)
+        stroke.color = argb(lb, if (!facingLeft) 1f else 0.40f * a)
         cv.drawLine(c.cx - ax, c.cy - dy, c.cx + ax, c.cy - dy, stroke)
         cv.drawLine(c.cx + ax, c.cy - dy, c.cx + ax - hd, c.cy - dy - hd, stroke)
         cv.drawLine(c.cx + ax, c.cy - dy, c.cx + ax - hd, c.cy - dy + hd, stroke)
-        // bottom arrow  <-  (facing left)
-        stroke.color = argb(base, if (facingLeft) 1f else a * 0.4f)
+        stroke.color = argb(lb, if (facingLeft) 1f else 0.40f * a)
         cv.drawLine(c.cx + ax, c.cy + dy, c.cx - ax, c.cy + dy, stroke)
         cv.drawLine(c.cx - ax, c.cy + dy, c.cx - ax + hd, c.cy + dy - hd, stroke)
         cv.drawLine(c.cx - ax, c.cy + dy, c.cx - ax + hd, c.cy + dy + hd, stroke)
     }
 
+    private fun drawDpad(cv: Canvas, c: Ctl, base: Int, a: Float) {
+        fill.shader = c.body
+        fill.alpha = (a * 255f).toInt()
+        fill.pathEffect = c.effect
+        cv.drawPath(c.path, fill)
+        fill.pathEffect = null
+        fill.shader = null
+
+        cv.save()
+        cv.clipPath(c.path)
+        hi.shader = c.gloss
+        hi.alpha = (a * 255f).toInt()
+        cv.drawRect(c.glossRect, hi)
+        cv.restore()
+
+        val active = c.dir != 0
+        if (active) {
+            glowPath(cv, c.path, base, 1f, 2.2f * dens, c.effect)
+        } else {
+            stroke.pathEffect = c.effect
+            stroke.strokeWidth = 5f * dens
+            stroke.color = argb(base, 0.07f * a)
+            cv.drawPath(c.path, stroke)
+            stroke.strokeWidth = 1.3f * dens
+            stroke.color = argb(base, 0.60f * a)
+            cv.drawPath(c.path, stroke)
+            stroke.pathEffect = null
+        }
+        val l = c.w / 2f
+        val d = l * 0.68f
+        val s = l * 0.16f
+        val lb = lighten(base)
+        for (i in 0 until 4) {
+            val on = (c.dir and DIR4[i]) != 0
+            fill.color = argb(lb, if (on) 1f else 0.40f * a)
+            tri(cv, c.cx + DX4[i] * d, c.cy + DY4[i] * d, DX4[i], DY4[i], s)
+        }
+        fill.color = argb(Color.WHITE, 0.22f * a)
+        cv.drawCircle(c.cx, c.cy, l * 0.09f, fill)
+    }
+
+    private fun drawJoy(cv: Canvas, c: Ctl, base: Int, a: Float) {
+        val r = c.w / 2f
+        fill.shader = c.body
+        fill.alpha = (a * 255f).toInt()
+        cv.drawCircle(c.cx, c.cy, r, fill)
+        fill.shader = null
+        hi.shader = c.gloss
+        hi.alpha = (a * 255f).toInt()
+        cv.drawOval(c.glossRect, hi)
+
+        val touched = c.pointer != -1
+        if (touched) {
+            glowCircle(cv, c.cx, c.cy, r, base, 1f, 2.4f * dens)
+        } else {
+            stroke.pathEffect = null
+            stroke.strokeWidth = 6f * dens
+            stroke.color = argb(base, 0.07f * a)
+            cv.drawCircle(c.cx, c.cy, r, stroke)
+            stroke.strokeWidth = 1.4f * dens
+            stroke.color = argb(base, 0.60f * a)
+            cv.drawCircle(c.cx, c.cy, r, stroke)
+        }
+        stroke.pathEffect = null
+        stroke.strokeWidth = dens
+        stroke.color = argb(Color.WHITE, 0.24f * a)
+        cv.drawCircle(c.cx, c.cy, r - 2f * dens, stroke)
+        stroke.color = argb(base, 0.30f * a)
+        cv.drawCircle(c.cx, c.cy, r * 0.62f, stroke)
+        val dz = (profile.deadzone / max(0.5f, profile.sensitivity)) * r
+        stroke.color = argb(Color.WHITE, 0.14f * a)
+        cv.drawCircle(c.cx, c.cy, max(dz, 3f * dens), stroke)
+
+        val lb = lighten(base)
+        for (i in 0 until 8) {
+            val on = c.dir == JBIT[i]
+            fill.color = argb(lb, if (on) 1f else 0.40f * a)
+            cv.drawCircle(c.cx + JX[i] * r * 0.82f, c.cy + JY[i] * r * 0.82f, r * (if (on) 0.06f else 0.035f), fill)
+        }
+
+        // glass knob (drawn in local coordinates around the finger position)
+        val kr = r * 0.30f
+        cv.save()
+        cv.translate(c.cx + c.kx, c.cy + c.ky)
+        fill.shader = c.knob
+        fill.alpha = (max(a, 0.5f) * 255f).toInt()
+        cv.drawCircle(0f, 0f, kr, fill)
+        fill.shader = null
+        if (touched) {
+            glowCircle(cv, 0f, 0f, kr, base, 1f, 2f * dens)
+        } else {
+            stroke.strokeWidth = 1.3f * dens
+            stroke.color = argb(base, 0.60f * a)
+            cv.drawCircle(0f, 0f, kr, stroke)
+        }
+        stroke.strokeWidth = dens
+        stroke.color = argb(Color.WHITE, 0.30f * a)
+        cv.drawCircle(0f, 0f, kr - 1.6f * dens, stroke)
+        rect.set(-kr * 0.55f, -kr * 0.92f, kr * 0.55f, -kr * 0.28f)
+        fill.color = 0x55FFFFFF
+        cv.drawOval(rect, fill)
+        cv.restore()
+    }
+
     private fun drawFixed(cv: Canvas) {
         val col = Neon.themePrimary(profile.theme)
-        // BACK
-        val br = backRect.height() / 2f
-        fill.pathEffect = null
-        fill.color = argb(col, 0.08f)
-        cv.drawRoundRect(backRect, br, br, fill)
-        glowRect(cv, backRect, br, col, 0.9f, 1.6f * dens)
-        drawLabel(cv, "BACK", backRect.centerX(), backRect.centerY(), backRect.height() * 0.38f, argb(col, 1f))
 
-        // GEAR
+        // glass settings chip with a gear icon
         val gx = gearRect.centerX()
         val gy = gearRect.centerY()
         val gr = gearRect.width() / 2f
+        fill.shader = gearBody
+        fill.alpha = 255
+        cv.drawCircle(gx, gy, gr, fill)
+        fill.shader = null
+        hi.shader = gearGloss
+        hi.alpha = 255
+        rect.set(gx - gr * 0.76f, gy - gr * 0.93f, gx + gr * 0.76f, gy - gr * 0.12f)
+        cv.drawOval(rect, hi)
         stroke.pathEffect = null
-        stroke.color = argb(col, 1f)
-        stroke.strokeWidth = 2f * dens
-        cv.drawCircle(gx, gy, gr * 0.52f, stroke)
-        cv.drawCircle(gx, gy, gr * 0.20f, stroke)
-        stroke.strokeWidth = 3.4f * dens
+        stroke.strokeWidth = dens
+        stroke.color = 0x4DFFFFFF
+        cv.drawCircle(gx, gy, gr - dens * 0.5f, stroke)
+        stroke.color = argb(col, 0.55f)
+        stroke.strokeWidth = dens * 0.8f
+        cv.drawCircle(gx, gy, gr - dens * 2.2f, stroke)
+        stroke.color = 0xEEFFFFFF.toInt()
+        stroke.strokeWidth = 1.8f * dens
+        cv.drawCircle(gx, gy, gr * 0.30f, stroke)
+        stroke.strokeWidth = 3.2f * dens
         for (i in 0 until 8) {
-            cv.drawLine(gx + JX[i] * gr * 0.62f, gy + JY[i] * gr * 0.62f, gx + JX[i] * gr * 0.86f, gy + JY[i] * gr * 0.86f, stroke)
+            cv.drawLine(
+                gx + JX[i] * gr * 0.44f, gy + JY[i] * gr * 0.44f,
+                gx + JX[i] * gr * 0.60f, gy + JY[i] * gr * 0.60f, stroke
+            )
         }
 
-        // LED + status text
+        // tiny Bluetooth status LED
         val lc = if (ledOn) 0xFF00FF66.toInt() else 0xFFFF2255.toInt()
         val lx = ledRect.centerX()
         val ly = ledRect.centerY()
         val lr = ledRect.width() / 2f
         fill.color = lc
-        cv.drawCircle(lx, ly, lr * 0.55f, fill)
-        glowCircle(cv, lx, ly, lr * 0.8f, lc, 0.9f, 1.4f * dens)
-        txt.textSize = 10.5f * dens
-        txt.color = 0xFFB8B8B8.toInt()
-        txt.textAlign = Paint.Align.RIGHT
-        cv.drawText(statusText, ledRect.left - 8f * dens, ly - (txt.ascent() + txt.descent()) / 2f, txt)
-        txt.textAlign = Paint.Align.CENTER
+        cv.drawCircle(lx, ly, lr, fill)
+        glowCircle(cv, lx, ly, lr, lc, 0.9f, 0.8f * dens)
     }
 
     private fun drawTester(cv: Canvas) {
@@ -506,14 +843,15 @@ class GamepadView(context: Context) : View(context) {
         val pw = sw * 0.36f
         val ph = ts * 5.2f
         val x = sl + sw / 2f
-        val y = st + sh * 0.40f
+        val y = st + sh * 0.30f
         rect.set(x - pw / 2f, y - ph / 2f, x + pw / 2f, y + ph / 2f)
-        fill.color = 0xE6000000.toInt()
-        cv.drawRoundRect(rect, 10f * dens, 10f * dens, fill)
+        fill.shader = null
+        fill.color = 0xD9161822.toInt()
+        cv.drawRoundRect(rect, 14f * dens, 14f * dens, fill)
         stroke.pathEffect = null
-        stroke.color = 0xFF00F0FF.toInt()
-        stroke.strokeWidth = 1.2f * dens
-        cv.drawRoundRect(rect, 10f * dens, 10f * dens, stroke)
+        stroke.color = 0x33FFFFFF
+        stroke.strokeWidth = dens
+        cv.drawRoundRect(rect, 14f * dens, 14f * dens, stroke)
         drawLabel(cv, "INPUT TESTER", x, rect.top + ts * 0.9f, ts * 0.9f, 0xFF00F0FF.toInt())
         drawLabel(cv, l1, x, rect.top + ts * 2.2f, ts, Color.WHITE)
         drawLabel(cv, l2, x, rect.top + ts * 3.4f, ts, Color.WHITE)
@@ -549,16 +887,13 @@ class GamepadView(context: Context) : View(context) {
         x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad
 
     private fun hitFixed(x: Float, y: Float): Int {
-        val pad = 6f * dens
-        if (inRect(gearRect, x, y, pad)) return FIX_GEAR
-        if (inRect(ledRect, x, y, pad + 4f * dens)) return FIX_LED
-        if (inRect(backRect, x, y, pad)) return FIX_BACK
+        if (inRect(gearRect, x, y, 8f * dens)) return FIX_GEAR
+        if (inRect(ledRect, x, y, 10f * dens)) return FIX_LED
         return 0
     }
 
     private fun fire(f: Int) {
         when (f) {
-            FIX_BACK -> host?.onBackTap()
             FIX_LED -> host?.onLedTap()
             FIX_GEAR -> host?.onSettingsTap()
         }
@@ -611,13 +946,10 @@ class GamepadView(context: Context) : View(context) {
                 if (c.def.role == Role.FACE) slideActive[id] = true
                 press(c)
             }
-            Kind.HSDM -> {
+            Kind.MACRO -> {
                 c.pressed = true
                 haptics?.tick()
-                host?.onHsdmPress()
-                longCtl = c
-                removeCallbacks(longPress)
-                postDelayed(longPress, 550)
+                host?.onMacroPress(c.def.mask)
             }
             Kind.FLIP -> {
                 c.pressed = true
@@ -699,19 +1031,12 @@ class GamepadView(context: Context) : View(context) {
                 GamepadEngine.setDirection(c.slot, 0, c.def.kind == Kind.JOY)
             }
             Kind.BUTTON -> release(c)
-            Kind.HSDM -> {
-                c.pressed = false
-                removeCallbacks(longPress)
-                longCtl = null
-            }
-            Kind.FLIP -> c.pressed = false
+            Kind.MACRO, Kind.FLIP -> c.pressed = false
         }
         invalidate()
     }
 
     private fun cancelAll() {
-        removeCallbacks(longPress)
-        longCtl = null
         for (c in ctls) {
             c.pointer = -1
             c.pressed = false
@@ -731,7 +1056,14 @@ class GamepadView(context: Context) : View(context) {
     override fun onDetachedFromWindow() {
         GamepadEngine.listener = null
         GamepadEngine.releaseAll()
+        bgBitmap?.recycle()
+        bgBitmap = null
         super.onDetachedFromWindow()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (bgBitmap == null) buildBackground()
     }
 
     // ------------------------------------------------------------------ direction logic
@@ -813,7 +1145,6 @@ class GamepadView(context: Context) : View(context) {
     }
 
     companion object {
-        private const val FIX_BACK = 1
         private const val FIX_LED = 2
         private const val FIX_GEAR = 3
 
