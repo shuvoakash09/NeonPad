@@ -3,6 +3,7 @@ package com.neonpad.gamepad
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.bluetooth.BluetoothDevice
 import android.content.*
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -23,8 +24,8 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     private var bound = false
     private val prefs by lazy { getSharedPreferences(BluetoothHidService.PREFS_NAME, Context.MODE_PRIVATE) }
 
-    private var gameId = "2002"
-    private val team = mutableListOf("KYO", "IOR", "K-99")
+    private var gameId = ""
+    private val team = mutableListOf("", "", "")
     private var activeSlot = 0
     private var editTeamSlot = 0
     private var vibPct = 60
@@ -38,6 +39,43 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     private var editHideBtn: TextView? = null
     private var skipSeek = false
     private var modal: FrameLayout? = null
+
+    private val discoveredDevices = linkedMapOf<String, BluetoothDevice>()
+    private var btModalNearbyCol: LinearLayout? = null
+    private var btModalPairedCol: LinearLayout? = null
+    private var pendingBondAddr: String? = null
+    private var btReceiverRegistered = false
+
+    private val btReceiver = object : BroadcastReceiver() {
+        @SuppressLint("MissingPermission")
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                BluetoothDevice.ACTION_FOUND -> {
+                    val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    } ?: return
+                    val bonded = try { dev.bondState == BluetoothDevice.BOND_BONDED } catch (_: SecurityException) { false }
+                    if (!bonded) { discoveredDevices[dev.address] = dev; refreshBtModalLists() }
+                }
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                    val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    } else {
+                        @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                    } ?: return
+                    val st = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+                    if (st == BluetoothDevice.BOND_BONDED && dev.address == pendingBondAddr) {
+                        pendingBondAddr = null
+                        discoveredDevices.remove(dev.address)
+                        hid?.connectToDevice(dev)
+                        closeModal()
+                    } else refreshBtModalLists()
+                }
+            }
+        }
+    }
 
     private val conn = object : ServiceConnection {
         override fun onServiceConnected(n: ComponentName?, s: IBinder?) {
@@ -64,12 +102,12 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         }
         immersive()
         loadPrefs()
-        macro = MacroEngine({ b, h -> hid?.sendGamepadReport(b, h, 0, 0) }, { run -> canvas.macroLocked = run })
+        macro = MacroEngine({ b, h, x, y -> hid?.sendGamepadReport(b, h, x, y, 0) }, { run -> canvas.macroLocked = run })
         checkPermsAndStart()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) { super.onWindowFocusChanged(hasFocus); if (hasFocus) immersive() }
-    override fun onDestroy() { macro.stop(); if (bound) { unbindService(conn); bound = false }; super.onDestroy() }
+    override fun onDestroy() { unregisterBtReceiver(); macro.stop(); if (bound) { unbindService(conn); bound = false }; super.onDestroy() }
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
@@ -90,14 +128,18 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     }
 
     private fun checkPermsAndStart() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val need = arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-            if (need.isNotEmpty()) { requestPermissions(need.toTypedArray(), 901); return }
-        }
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.ACCESS_FINE_LOCATION)
+        } else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        val need = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (need.isNotEmpty()) { requestPermissions(need.toTypedArray(), 901); return }
         val i = Intent(this, BluetoothHidService::class.java); startService(i); bindService(i, conn, Context.BIND_AUTO_CREATE)
     }
 
-    override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, gr: IntArray) { super.onRequestPermissionsResult(rc, p, gr); if (rc == 901) { val i = Intent(this, BluetoothHidService::class.java); startService(i); bindService(i, conn, Context.BIND_AUTO_CREATE) } }
+    override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, gr: IntArray) {
+        super.onRequestPermissionsResult(rc, p, gr)
+        if (rc == 901) { val i = Intent(this, BluetoothHidService::class.java); startService(i); bindService(i, conn, Context.BIND_AUTO_CREATE) }
+    }
 
     private fun loadPrefs() {
         canvas.mode = ControllerMode.values()[prefs.getInt("ctrl_mode", 0).coerceIn(0, 1)]
@@ -107,35 +149,41 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         canvas.sensitivityPct = prefs.getInt("sensitivity", 100).coerceIn(50, 150)
         vibPct = prefs.getInt("vibration", 60).coerceIn(0, 100)
         canvas.facingLeft = prefs.getBoolean("facing_left", false)
-        gameId = prefs.getString("game_id", "2002") ?: "2002"
-        val spec = MoveCatalog.getGame(gameId)
-        for (i in 0..2) {
-            val s = prefs.getString("team_${gameId}_$i", null)
-            team[i] = if (s != null && spec.roster.contains(s)) s else spec.roster.getOrElse(i % spec.roster.size) { spec.roster[0] }
-        }
-        activeSlot = prefs.getInt("active_slot", 0).coerceIn(0, 2)
+        gameId = ""
+        activeSlot = 0
         syncFighter()
     }
 
     private fun syncFighter() {
-        val spec = MoveCatalog.getGame(gameId); val f = team[activeSlot]
+        val spec = MoveCatalog.getGame(gameId)
+        canvas.selectedEdition = spec?.id ?: ""
+        if (spec == null) {
+            canvas.activeFighterCode = ""; canvas.showAbcButton = false; canvas.superLabels = listOf(null, null, null); return
+        }
+        val f = team[activeSlot]
         canvas.activeFighterCode = f; canvas.showAbcButton = spec.hasAbc
         canvas.superLabels = (0..2).map { i -> val lbl = spec.supers.getOrNull(i); if (lbl != null && getMacro(gameId, f, i).isNotBlank()) lbl else null }
     }
 
     private fun getMacro(gid: String, f: String, slot: Int) = prefs.getString("cm_${gid}_${f}_$slot", null) ?: MoveCatalog.getDefaultMoves(gid, f).getOrElse(slot) { "" }
 
-    override fun onGamepadStateChanged(buttons: Int, hat: Int, x: Int, y: Int) { hid?.sendGamepadReport(buttons, hat, x, y) }
+    override fun onGamepadStateChanged(buttons: Int, hat: Int, x: Int, y: Int) { hid?.sendGamepadReport(buttons, hat, x, y, 0) }
     override fun onBackButtonChanged(pressed: Boolean) { hid?.sendConsumerBack(pressed) }
-    override fun onTriggerMacro(slotIndex: Int) { val seq = getMacro(gameId, team[activeSlot], slotIndex); if (seq.isNotBlank()) macro.play(seq, canvas.facingLeft) }
+    override fun onTriggerMacro(slotIndex: Int) {
+        if (gameId.isEmpty() || team[activeSlot].isEmpty()) return
+        val seq = getMacro(gameId, team[activeSlot], slotIndex)
+        if (seq.isNotBlank()) macro.play(seq, canvas.facingLeft)
+    }
     override fun onFlipDirectionTapped() { canvas.facingLeft = !canvas.facingLeft; prefs.edit().putBoolean("facing_left", canvas.facingLeft).apply() }
-    override fun onTeamCycleTapped() { activeSlot = (activeSlot + 1) % 3; prefs.edit().putInt("active_slot", activeSlot).apply(); syncFighter() }
+    override fun onTeamCycleTapped() { if (gameId.isEmpty()) return; activeSlot = (activeSlot + 1) % 3; syncFighter() }
+
+    @Suppress("DEPRECATION")
+    private fun legacyVibrator() = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
 
     override fun onHapticTap() {
         if (vibPct <= 0) return
         val amp = (vibPct * 2).coerceIn(1, 255)
-        val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
-        else @Suppress("DEPRECATION") (getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator)
+        val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator else legacyVibrator()
         v?.vibrate(VibrationEffect.createOneShot(18L, amp))
     }
 
@@ -147,33 +195,84 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         skipSeek = false
     }
 
-    @SuppressLint("MissingPermission")
+    private fun registerBtReceiver() {
+        if (btReceiverRegistered) return
+        val f = IntentFilter().apply { addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(btReceiver, f, Context.RECEIVER_EXPORTED) else registerReceiver(btReceiver, f)
+        btReceiverRegistered = true
+    }
+
+    private fun unregisterBtReceiver() {
+        if (!btReceiverRegistered) return
+        try { unregisterReceiver(btReceiver) } catch (_: Exception) {}
+        btReceiverRegistered = false
+    }
+
     override fun onOpenBluetoothModal() {
-        closeModal(); val bd = backdrop(); val card = glassCard(420); val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; card.addView(col)
+        closeModal()
+        discoveredDevices.clear()
+        registerBtReceiver()
+        hid?.startDiscovery()
+
+        val bd = backdrop(); val card = glassCard(450); val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; card.addView(col)
         col.addView(grabber()); col.addView(title("Bluetooth TV Connection", 17f))
         val st = hid?.getConnectionState() ?: BluetoothHidService.ConnState.DISCONNECTED
         col.addView(TextView(this).apply {
-            text = when (st) { BluetoothHidService.ConnState.CONNECTED -> "Connected: ${hid?.getConnectedDeviceName() ?: "TV"}"; BluetoothHidService.ConnState.CONNECTING -> "Connecting..."; else -> "Disconnected — Tap a paired TV" }
-            setTextColor(if (st == BluetoothHidService.ConnState.CONNECTED) 0xFF00E676.toInt() else 0xFFB0BEC5.toInt()); textSize = 13f; setPadding(0, dp(4), 0, dp(10))
+            text = when (st) { BluetoothHidService.ConnState.CONNECTED -> "Connected: ${hid?.getConnectedDeviceName() ?: "TV"}"; BluetoothHidService.ConnState.CONNECTING -> "Connecting..."; else -> "Scanning nearby TVs..." }
+            setTextColor(if (st == BluetoothHidService.ConnState.CONNECTED) 0xFF00E676.toInt() else 0xFFB0BEC5.toInt()); textSize = 13f; setPadding(0, dp(2), 0, dp(8))
         })
-        val qr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        if (hid?.getLastDeviceAddress() != null) qr.addView(actionBtn("Quick Reconnect Last TV", 0xFF00E676.toInt()) { hid?.reconnectLastDevice(); closeModal() })
-        if (st == BluetoothHidService.ConnState.CONNECTED) qr.addView(actionBtn("Disconnect", 0xFFFF3B30.toInt()) { hid?.disconnectCurrent(); closeModal() })
-        if (qr.childCount > 0) col.addView(qr, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        val sc = ScrollView(this); val lc = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; sc.addView(lc)
-        val devs = hid?.getPairedDevices() ?: emptyList()
-        if (devs.isEmpty()) lc.addView(TextView(this).apply { text = "No paired devices found."; setTextColor(0xFF90A4AE.toInt()); textSize = 13f; setPadding(0, dp(8), 0, dp(8)) })
-        else for (d in devs) {
-            val dn = try { d.name ?: d.address } catch (_: SecurityException) { d.address }
-            lc.addView(TextView(this).apply {
-                text = "$dn (${d.address})"; setTextColor(Color.WHITE); textSize = 14f; setPadding(dp(12), dp(10), dp(12), dp(10))
-                background = bg(0x22FFFFFF, 0x33FFFFFF, 12f); setOnClickListener { hid?.connectToDevice(d); closeModal() }
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-        }
-        col.addView(sc, LinearLayout.LayoutParams(-1, dp(170)))
+        val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        topRow.addView(actionBtn("Scan / Refresh", 0xFF7AD7FF.toInt()) { discoveredDevices.clear(); hid?.startDiscovery(); refreshBtModalLists() })
+        if (hid?.getLastDeviceAddress() != null) topRow.addView(actionBtn("Reconnect Last", 0xFF00E676.toInt()) { hid?.reconnectLastDevice(); closeModal() })
+        if (st == BluetoothHidService.ConnState.CONNECTED) topRow.addView(actionBtn("Disconnect", 0xFFFF3B30.toInt()) { hid?.disconnectCurrent(); closeModal() })
+        col.addView(topRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+        val sc = ScrollView(this); val inner = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; sc.addView(inner)
+        inner.addView(title("Available Devices (Nearby TVs)", 13f))
+        val nearCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; btModalNearbyCol = nearCol; inner.addView(nearCol)
+        inner.addView(title("Paired Devices", 13f))
+        val pairCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }; btModalPairedCol = pairCol; inner.addView(pairCol)
+
+        col.addView(sc, LinearLayout.LayoutParams(-1, dp(200)))
         col.addView(actionBtn("Open Bluetooth Settings", 0xFF7AD7FF.toInt()) { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
         bd.addView(card); root.addView(bd); modal = bd
+        refreshBtModalLists()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun refreshBtModalLists() {
+        val near = btModalNearbyCol ?: return
+        val pair = btModalPairedCol ?: return
+        near.removeAllViews(); pair.removeAllViews()
+        if (discoveredDevices.isEmpty()) {
+            near.addView(TextView(this).apply { text = "Scanning for nearby Bluetooth TVs..."; setTextColor(0xFF90A4AE.toInt()); textSize = 12f; setPadding(0, dp(4), 0, dp(6)) })
+        } else {
+            for (d in discoveredDevices.values) {
+                val dn = try { d.name ?: "Bluetooth TV" } catch (_: SecurityException) { d.address }
+                near.addView(TextView(this).apply {
+                    text = "$dn  (${d.address})  • Tap to Pair & Connect"; setTextColor(Color.WHITE); textSize = 13f; setPadding(dp(12), dp(9), dp(12), dp(9))
+                    background = bg(0x227AD7FF, 0x447AD7FF, 10f)
+                    setOnClickListener {
+                        pendingBondAddr = d.address
+                        try { d.createBond() } catch (_: SecurityException) {}
+                    }
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            }
+        }
+        val paired = hid?.getPairedDevices() ?: emptyList()
+        if (paired.isEmpty()) {
+            pair.addView(TextView(this).apply { text = "No paired devices yet."; setTextColor(0xFF90A4AE.toInt()); textSize = 12f; setPadding(0, dp(4), 0, dp(6)) })
+        } else {
+            for (d in paired) {
+                val dn = try { d.name ?: d.address } catch (_: SecurityException) { d.address }
+                pair.addView(TextView(this).apply {
+                    text = "$dn  (${d.address})"; setTextColor(Color.WHITE); textSize = 13f; setPadding(dp(12), dp(9), dp(12), dp(9))
+                    background = bg(0x22FFFFFF, 0x33FFFFFF, 10f)
+                    setOnClickListener { hid?.connectToDevice(d); closeModal() }
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            }
+        }
     }
 
     override fun onOpenSettingsModal() {
@@ -221,26 +320,32 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         p.addView(title("Arcade Game / Edition (14)", 14f))
         val gs = HorizontalScrollView(this); val gr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; gs.addView(gr); p.addView(gs)
         val gChips = mutableMapOf<String, TextView>()
-        p.addView(title("3-Player Team Picker", 14f))
-        val slRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; p.addView(slRow)
+
+        val teamBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = if (gameId.isEmpty()) View.GONE else View.VISIBLE }
+        p.addView(teamBox)
+
+        teamBox.addView(title("3-Player Team Picker (Search to Fill)", 14f))
+        val slRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; teamBox.addView(slRow)
         val slChips = mutableListOf<TextView>()
         val search = EditText(this).apply {
-            hint = "Search fighter (KYO, IOR, K-99, RYU)..."; setHintTextColor(0xFF8A96A8.toInt()); setTextColor(Color.WHITE); textSize = 13f
+            hint = "Type 1-2 letters (e.g. KY, IO, K-, RY)..."; setHintTextColor(0xFF8A96A8.toInt()); setTextColor(Color.WHITE); textSize = 13f
             setPadding(dp(12), dp(8), dp(12), dp(8)); background = bg(0x22FFFFFF, 0x44FFFFFF, 10f)
         }
-        p.addView(search, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-        val rsSc = HorizontalScrollView(this); val rsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; rsSc.addView(rsRow)
-        p.addView(rsSc, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        teamBox.addView(search, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        val rsSc = HorizontalScrollView(this).apply { visibility = View.GONE }
+        val rsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; rsSc.addView(rsRow)
+        teamBox.addView(rsSc, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
         val cPanel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; setPadding(dp(10), dp(10), dp(10), dp(10)); background = bg(0x18FFFFFF, 0x33FFFFFF, 12f) }
         val cBtn = actionBtn("+ Create / Edit Custom Macro", 0xFFFFB300.toInt()) {}
-        p.addView(cBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
-        p.addView(cPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        teamBox.addView(cBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        teamBox.addView(cPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
         val mEdit = EditText(this).apply { hint = "D DF R D DF R A"; setHintTextColor(0xFF8A96A8.toInt()); setTextColor(Color.WHITE); textSize = 13f; setPadding(dp(10), dp(8), dp(10), dp(8)); background = bg(0x22000000, 0x44FFFFFF, 8f) }
         val ssRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun refCustom() {
-            val sp = MoveCatalog.getGame(gameId); val f = team[activeSlot]
+            val sp = MoveCatalog.getGame(gameId) ?: return
+            val f = team[activeSlot]; if (f.isEmpty()) return
             mEdit.setText(getMacro(gameId, f, customSlot)); ssRow.removeAllViews()
             sp.supers.forEachIndexed { idx, l -> if (l != null) { val ch = chip("$f $l") { customSlot = idx; refCustom() }; styleChip(ch, customSlot == idx); ssRow.addView(ch) } }
         }
@@ -253,29 +358,36 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         val br = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         br.addView(actionBtn("Clear", 0xFF90A4AE.toInt()) { mEdit.setText("") })
         br.addView(actionBtn("Test", 0xFF00E676.toInt()) { val q = mEdit.text.toString(); if (q.isNotBlank()) macro.play(q, canvas.facingLeft) })
-        br.addView(actionBtn("Save", 0xFF7AD7FF.toInt()) { prefs.edit().putString("cm_${gameId}_${team[activeSlot]}_$customSlot", mEdit.text.toString().trim()).apply(); syncFighter() })
+        br.addView(actionBtn("Save", 0xFF7AD7FF.toInt()) { if (gameId.isNotEmpty() && team[activeSlot].isNotEmpty()) { prefs.edit().putString("cm_${gameId}_${team[activeSlot]}_$customSlot", mEdit.text.toString().trim()).apply(); syncFighter() } })
         cPanel.addView(br, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
 
-        fun refSlots() { slChips.forEachIndexed { i, v -> v.text = "Slot ${i + 1}: ${team[i]}"; styleChip(v, editTeamSlot == i) } }
+        fun refSlots() { slChips.forEachIndexed { i, v -> v.text = "Slot ${i + 1}: ${team[i].ifEmpty { "-" }}"; styleChip(v, editTeamSlot == i) } }
         fun refRoster(q: String) {
-            rsRow.removeAllViews(); val uq = q.trim().uppercase(); val r = MoveCatalog.getGame(gameId).roster
-            for (code in (if (uq.isEmpty()) r else r.filter { it.contains(uq) })) {
+            rsRow.removeAllViews()
+            val uq = q.trim().uppercase()
+            val spec = MoveCatalog.getGame(gameId)
+            if (uq.isEmpty() || spec == null) { rsSc.visibility = View.GONE; return }
+            val hits = spec.roster.filter { it.contains(uq) }
+            rsSc.visibility = if (hits.isEmpty()) View.GONE else View.VISIBLE
+            for (code in hits) {
                 val ch = chip(code) {
                     team[editTeamSlot] = code; activeSlot = editTeamSlot
-                    prefs.edit().putString("team_${gameId}_$editTeamSlot", code).putInt("active_slot", activeSlot).apply()
+                    prefs.edit().putString("team_${gameId}_$editTeamSlot", code).apply()
                     syncFighter(); refSlots(); if (cPanel.visibility == View.VISIBLE) refCustom()
                 }
                 styleChip(ch, team[editTeamSlot] == code); rsRow.addView(ch)
             }
         }
         for (i in 0..2) {
-            val sc = chip("Slot ${i + 1}: ${team[i]}") { editTeamSlot = i; activeSlot = i; prefs.edit().putInt("active_slot", activeSlot).apply(); syncFighter(); refSlots(); refRoster(search.text.toString()); if (cPanel.visibility == View.VISIBLE) refCustom() }
+            val sc = chip("Slot ${i + 1}") { editTeamSlot = i; activeSlot = i; syncFighter(); refSlots(); refRoster(search.text.toString()); if (cPanel.visibility == View.VISIBLE) refCustom() }
             slChips.add(sc); slRow.addView(sc)
         }
         for (g in MoveCatalog.games) {
             val gc = chip(g.chip) {
-                gameId = g.id; prefs.edit().putString("game_id", g.id).apply()
+                gameId = g.id
+                teamBox.visibility = View.VISIBLE
                 for (i in 0..2) { val s = prefs.getString("team_${g.id}_$i", null); team[i] = if (s != null && g.roster.contains(s)) s else g.roster.getOrElse(i % g.roster.size) { g.roster[0] } }
+                activeSlot = 0; editTeamSlot = 0
                 gChips.forEach { (id, v) -> styleChip(v, id == gameId) }; syncFighter(); refSlots(); refRoster(search.text.toString()); if (cPanel.visibility == View.VISIBLE) refCustom()
             }
             gChips[g.id] = gc; styleChip(gc, g.id == gameId); gr.addView(gc)
@@ -335,7 +447,12 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     }
 
     private fun hideEditBar() { editBar?.let { root.removeView(it) }; editBar = null }
-    private fun closeModal() { modal?.let { root.removeView(it) }; modal = null }
+    private fun closeModal() {
+        hid?.cancelDiscovery()
+        unregisterBtReceiver()
+        btModalNearbyCol = null; btModalPairedCol = null
+        modal?.let { root.removeView(it) }; modal = null
+    }
     private fun backdrop() = FrameLayout(this).apply { setBackgroundColor(0x77000000); isClickable = true; setOnClickListener { closeModal() } }
     private fun glassCard(wDp: Int): FrameLayout {
         val mw = (resources.displayMetrics.widthPixels * .90f).toInt(); val mh = (resources.displayMetrics.heightPixels * .88f).toInt()

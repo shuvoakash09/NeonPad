@@ -2,13 +2,18 @@ package com.neonpad.gamepad
 
 import android.os.Handler
 import android.os.Looper
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
 data class GameSpec(val id: String, val chip: String, val supers: List<String?>, val hasAbc: Boolean, val roster: List<String>)
 
 object MoveCatalog {
     const val BTN_A = 0x0001; const val BTN_B = 0x0002; const val BTN_C = 0x0008; const val BTN_D = 0x0010
     const val BTN_X = 0x0008; const val BTN_Y = 0x0010; const val BTN_L1 = 0x0040; const val BTN_R1 = 0x0080
-    const val BTN_L2 = 0x0100; const val BTN_R2 = 0x0200; const val BTN_SELECT = 0x0400; const val BTN_START = 0x0800
+    const val BTN_L2 = 0x0100; const val BTN_R2 = 0x0200
+    const val BTN_SELECT = 0x0440
+    const val BTN_START = 0x0880
 
     private val k2k2 = listOf("KYO","IOR","K-99","KUL","ANG","MAI","TER","RYO","ROB","YUR","ATH","KEN","BAO","KIM","CHO","CHA","BEN","DAI","GOR","LEO","RAL","CLK","WHP","VAN","RAM","SET","CHR","SHR","YSH","O-CH","O-SH","O-YS","MRY","YAM","BIL","RUG","O-RU","GEE","KRA","MRB","MAX","TAK","HIN","JHN")
     val games = listOf(
@@ -18,10 +23,10 @@ object MoveCatalog {
         GameSpec("2001","2001",listOf("DM","SDM",null),false,listOf("K'","MAX","WHP","LIN","KYO","IOR","BEN","DAI","TER","RYO","ROB","YUR","TAK","ATH","KEN","BAO","KIM","CHO","CHA","MAY","LEO","RAL","CLK","MAI","MRY","HIN","XIQ","K-99","KUL","ANG","FOX","IGN","ZER","HEI","VAN","RAM","SET")),
         GameSpec("2002","2002",listOf("DM","SDM","HSDM"),true,k2k2),
         GameSpec("2002-3rd","2002-3rd",listOf("DM","SDM","HSDM"),true,k2k2+listOf("ORO","O-IO","O-LE","KUS","IGN","ZER","KRI")),
-        GameSpec("2003","2003",listOf("DM","LDM",null),false,listOf("ASH","DUO","SHN","KYO","IOR","TER","RYO","MAI","K-99","KUL","MUK","ADL","MKI","CHI","K'","TIZ","GTO","MAL","BEN","KIM","LEO","RAL","CLK","MRY","ATH","HIN")),
-        GameSpec("2004","2004",listOf("DM","SDM","HSDM"),true,(listOf("KUS","KYO","IOR","K-99","O-RU","O-CH","O-SH","O-YS","GEE","KRA","MRB","O-IO","O-LE","ORO","IGN","ZER","KRI")+k2k2).distinct()),
+        GameSpec("2003","2003",listOf("DM","LDM",null),false,listOf("ASH","DUO","SHN","KYO","IOR","TER","RYO","MAI","K-99","KUL","MUK","ADL","MKI","CHI")),
+        GameSpec("2004","2004",listOf("DM","SDM","HSDM"),true,(listOf("KUS","KYO","IOR","K-99","O-RU","O-CH","O-SH","O-YS","GEE","KRA","MRB","O-IO","O-LE")+k2k2).distinct()),
         GameSpec("2005","2005 (10th)",listOf("DM","SDM","HSDM"),true,(listOf("KYO","IOR","K-99","KUL","KUS","O-IO","O-LE","O-RU","ORO","IGN","ZER","KRI")+k2k2).distinct()),
-        GameSpec("XI","XI",listOf("DM","SDM","LDM"),false,listOf("ASH","OSW","ELI","KYO","IOR","TER","RYO","K-99","KUL","GEE","MRB","MAG","SHI","TIZ","B-JN","K'","BEN","KIM","RAL","CLK","MRY","ATH","VAN","RAM","DUO","SHN","MAL","ADL")),
+        GameSpec("XI","XI",listOf("DM","SDM","LDM"),false,listOf("ASH","OSW","ELI","KYO","IOR","TER","RYO","K-99","KUL","GEE","MRB","MAG","SHI","TIZ","B-JN")),
         GameSpec("ROD","ROD",listOf("DM","SDM",null),false,listOf("BIL","JIM","LYN","RAD","ANN","CAS","ONI","PEP","PUK","SON","ELZ","MRJ","ABO","JOH")),
         GameSpec("SF","Street Fighter",listOf("SP1","SP2","SUPER"),false,listOf("RYU","KEN","AKU","CHU","GUI","SAG","MBI","CAM","ZAN","DHA","VEG","BLK")),
         GameSpec("DD","Double Dragon",listOf("SP1","SP2","HYPER"),false,listOf("BIL","JIM","ABO","BUR","MAR","SHU")),
@@ -82,10 +87,10 @@ object MoveCatalog {
         "BLK" to t("L R C","D U D","L R L R C")
     )
 
-    fun getGame(id: String) = games.firstOrNull { it.id == id } ?: games[4]
+    fun getGame(id: String): GameSpec? = games.firstOrNull { it.id == id }
 
     fun getDefaultMoves(gameId: String, fighter: String): List<String> {
-        val spec = getGame(gameId)
+        val spec = getGame(gameId) ?: return listOf("", "", "")
         val mv = when (gameId) {
             "SF" -> sfMoves[fighter] ?: t("D DF R C","R D DF C","$QQ C")
             "DD" -> t("D DF R B","D DB L B","$QQ C")
@@ -99,9 +104,15 @@ object MoveCatalog {
             if (spec.supers[2] != null) (mv.third.ifEmpty { mv.second }) else ""
         )
     }
+
+    fun hatToXy(hat: Int): Pair<Int, Int> {
+        if (hat !in 0..7) return 0 to 0
+        val rad = (hat - 2) * (Math.PI / 4.0)
+        return (cos(rad) * 127.0).roundToInt().coerceIn(-127, 127) to (sin(rad) * 127.0).roundToInt().coerceIn(-127, 127)
+    }
 }
 
-class MacroEngine(private val onFrame: (Int, Int) -> Unit, private val onState: (Boolean) -> Unit) {
+class MacroEngine(private val onFrame: (Int, Int, Int, Int) -> Unit, private val onState: (Boolean) -> Unit) {
     private val macroHandler = Handler(Looper.getMainLooper())
     private val tasks = mutableListOf<Runnable>()
     var isRunning = false; private set
@@ -113,16 +124,17 @@ class MacroEngine(private val onFrame: (Int, Int) -> Unit, private val onState: 
         isRunning = true; onState(true)
         var t = 0L
         for (s in steps) {
-            val r = Runnable { onFrame(s.first, s.second) }
+            val (ax, ay) = MoveCatalog.hatToXy(s.second)
+            val r = Runnable { onFrame(s.first, s.second, ax, ay) }
             tasks.add(r); macroHandler.postDelayed(r, t); t += s.third
         }
-        val end = Runnable { onFrame(0, 8); isRunning = false; tasks.clear(); onState(false) }
+        val end = Runnable { onFrame(0, 8, 0, 0); isRunning = false; tasks.clear(); onState(false) }
         tasks.add(end); macroHandler.postDelayed(end, t)
     }
 
     fun stop() {
         tasks.forEach { macroHandler.removeCallbacks(it) }; tasks.clear()
-        if (isRunning) { isRunning = false; onFrame(0, 8); onState(false) }
+        if (isRunning) { isRunning = false; onFrame(0, 8, 0, 0); onState(false) }
     }
 
     private fun compile(seq: String, flip: Boolean): List<Triple<Int, Int, Long>> {
@@ -136,7 +148,7 @@ class MacroEngine(private val onFrame: (Int, Int) -> Unit, private val onState: 
                 val h = parseHat(p, flip)
                 if (h != -1) hat = h else btn = btn or parseBtns(p)
             }
-            out.add(Triple(btn, hat, if (i == raw.lastIndex && btn != 0) 50L else 40L))
+            out.add(Triple(btn, hat, if (i == raw.lastIndex && btn != 0) 40L else 39L))
             if (btn != 0 && i < raw.lastIndex) out.add(Triple(0, 8, 38L))
         }
         return out

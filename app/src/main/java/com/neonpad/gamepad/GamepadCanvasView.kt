@@ -14,11 +14,11 @@ enum class ControllerMode { ARCADE, STANDARD }
 enum class StandardLeftType { ANALOG, DPAD }
 
 enum class GamepadTheme(val title: String, val bg1: Int, val bg2: Int, val acc: Int, val accSoft: Int, val fill: Int, val stroke: Int, val txt: Int) {
-    DUALSENSE("DualSense Midnight", 0xFF090D16.toInt(), 0xFF05070C.toInt(), 0xFF7AD7FF.toInt(), 0x447AD7FF, 0xCC161E2E.toInt(), 0x66D9ECFF, 0xFFF2F7FF.toInt()),
-    BACKBONE("Backbone Glass", 0xFF121318.toInt(), 0xFF1C1E26.toInt(), 0xFFE5EAF2.toInt(), 0x44FFFFFF, 0xCC22252F.toInt(), 0x66FFFFFF, 0xFFFFFFFF.toInt()),
-    RAZER("Razer Chroma Carbon", 0xFF0B0E0C.toInt(), 0xFF060807.toInt(), 0xFF00E676.toInt(), 0x4400E676, 0xCC111914.toInt(), 0x6600E676, 0xFFE8FFF2.toInt()),
-    NEOGEO("Neo-Geo Arcade Cabinet", 0xFF14151A.toInt(), 0xFF0C0D10.toInt(), 0xFFFFB300.toInt(), 0x44FF3D47, 0xCC1E1A1C.toInt(), 0x77FFB300, 0xFFFFF4DC.toInt()),
-    AMOLED("Pure AMOLED Stealth", 0xFF000000.toInt(), 0xFF000000.toInt(), 0xFF90CAF9.toInt(), 0x3390CAF9, 0xBB0A0E16.toInt(), 0x44B3E5FC, 0xFFE6F2FF.toInt())
+    DUALSENSE("DualSense Midnight", 0xFF0A0F1A.toInt(), 0xFF05070C.toInt(), 0xFF7AD7FF.toInt(), 0x447AD7FF, 0xCC161E2E.toInt(), 0x66D9ECFF, 0xFFF2F7FF.toInt()),
+    BACKBONE("Backbone Glass", 0xFF181A22.toInt(), 0xFF0F1016.toInt(), 0xFFE5EAF2.toInt(), 0x44FFFFFF, 0xCC22252F.toInt(), 0x66FFFFFF, 0xFFFFFFFF.toInt()),
+    RAZER("Razer Chroma Carbon", 0xFF0D1410.toInt(), 0xFF050706.toInt(), 0xFF00E676.toInt(), 0x4400E676, 0xCC111914.toInt(), 0x6600E676, 0xFFE8FFF2.toInt()),
+    NEOGEO("Neo-Geo Arcade Cabinet", 0xFF1A1618.toInt(), 0xFF0B0A0C.toInt(), 0xFFFFB300.toInt(), 0x44FF3D47, 0xCC1E1A1C.toInt(), 0x77FFB300, 0xFFFFF4DC.toInt()),
+    AMOLED("Pure AMOLED Stealth", 0xFF04060A.toInt(), 0xFF000000.toInt(), 0xFF90CAF9.toInt(), 0x3390CAF9, 0xBB0A0E16.toInt(), 0x44B3E5FC, 0xFFE6F2FF.toInt())
 }
 
 data class ControlConfig(val id: String, var cx: Float, var cy: Float, var scale: Float = 1f, var alpha: Float = 0.92f, var visible: Boolean = true, val rDp: Float = 30f, val isStick: Boolean = false, val isPill: Boolean = false)
@@ -39,25 +39,27 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     var listener: Listener? = null
     val macroHandler = Handler(Looper.getMainLooper())
     var mode = ControllerMode.ARCADE
-        set(v) { field = v; btnPtrs.clear(); stickPid = -1; sx = 0f; sy = 0f; loadLayout(); updatePods(); invalidate() }
+        set(v) { field = v; btnPtrs.clear(); stickPid = -1; sx = 0f; sy = 0f; lastStickSector = 8; loadLayout(); updatePods(); invalidate() }
     var standardLeftType = StandardLeftType.ANALOG
-        set(v) { field = v; stickPid = -1; sx = 0f; sy = 0f; invalidate() }
+        set(v) { field = v; stickPid = -1; sx = 0f; sy = 0f; lastStickSector = 8; invalidate() }
     var theme = GamepadTheme.DUALSENSE
         set(v) { field = v; invalidate() }
     var btState = BluetoothHidService.ConnState.DISCONNECTED
         set(v) { field = v; invalidate() }
     var facingLeft = false
         set(v) { field = v; invalidate() }
-    var activeFighterCode = "KYO"
+    var selectedEdition = ""
+        set(v) { field = v; updatePods(); invalidate() }
+    var activeFighterCode = ""
         set(v) { field = v; invalidate() }
-    var superLabels: List<String?> = listOf("DM", "SDM", "HSDM")
+    var superLabels: List<String?> = listOf(null, null, null)
         set(v) { field = v; invalidate() }
-    var showAbcButton = true
+    var showAbcButton = false
         set(v) { field = v; invalidate() }
     var deadzonePct = 15
     var sensitivityPct = 100
     var macroLocked = false
-        set(v) { field = v; if (v) { stickPid = -1; sx = 0f; sy = 0f }; invalidate() }
+        set(v) { field = v; if (v) { stickPid = -1; sx = 0f; sy = 0f; lastStickSector = 8 }; invalidate() }
     var editMode = false
         set(v) {
             field = v
@@ -77,7 +79,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     private var snap: Map<String, ControlConfig> = emptyMap()
     private var selId: String? = null
     private val btnPtrs = mutableMapOf<Int, String>()
-    private var stickPid = -1; private var sx = 0f; private var sy = 0f
+    private var stickPid = -1; private var sx = 0f; private var sy = 0f; private var lastStickSector = 8
     private var dragPid = -1; private var dragOx = 0f; private var dragOy = 0f
     private var lastB = 0; private var lastH = 8; private var lastX = 0; private var lastY = 0
     private var pulse = 0f
@@ -130,33 +132,33 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
 
     private fun defaults(m: ControllerMode): Map<String, ControlConfig> = if (m == ControllerMode.ARCADE) linkedMapOf(
         "JOY" to ControlConfig("JOY", .17f, .62f, 1f, .94f, true, 66f, true),
-        "SELECT" to ControlConfig("SELECT", .42f, .86f, 1f, .92f, true, 24f),
-        "BACK" to ControlConfig("BACK", .50f, .86f, 1f, .92f, true, 23f),
-        "START" to ControlConfig("START", .58f, .86f, 1f, .92f, true, 24f),
+        "SELECT" to ControlConfig("SELECT", .41f, .86f, 1f, .94f, true, 24f),
+        "BACK" to ControlConfig("BACK", .50f, .86f, 1f, .94f, true, 24f),
+        "START" to ControlConfig("START", .59f, .86f, 1f, .94f, true, 24f),
         "A" to ControlConfig("A", .70f, .73f, 1f, .95f, true, 30f),
         "B" to ControlConfig("B", .80f, .66f, 1f, .95f, true, 30f),
         "C" to ControlConfig("C", .74f, .50f, 1f, .95f, true, 30f),
         "D" to ControlConfig("D", .85f, .44f, 1f, .95f, true, 30f),
-        "AB" to ControlConfig("AB", .93f, .76f, 1f, .90f, true, 24f),
-        "BC" to ControlConfig("BC", .94f, .58f, 1f, .90f, true, 24f),
-        "CD" to ControlConfig("CD", .93f, .36f, 1f, .90f, true, 24f),
-        "ABC" to ControlConfig("ABC", .62f, .54f, 1f, .90f, true, 24f),
+        "AB" to ControlConfig("AB", .93f, .76f, 1f, .92f, true, 24f),
+        "BC" to ControlConfig("BC", .94f, .58f, 1f, .92f, true, 24f),
+        "CD" to ControlConfig("CD", .93f, .36f, 1f, .92f, true, 24f),
+        "ABC" to ControlConfig("ABC", .62f, .54f, 1f, .92f, true, 24f),
         "SP1" to ControlConfig("SP1", .61f, .32f, 1f, .94f, true, 26f, false, true),
         "SP2" to ControlConfig("SP2", .73f, .28f, 1f, .94f, true, 26f, false, true),
         "SP3" to ControlConfig("SP3", .86f, .24f, 1f, .94f, true, 26f, false, true)
     ) else linkedMapOf(
         "JOY" to ControlConfig("JOY", .18f, .61f, 1f, .94f, true, 66f, true),
-        "SELECT" to ControlConfig("SELECT", .41f, .84f, 1f, .92f, true, 24f),
-        "BACK" to ControlConfig("BACK", .50f, .84f, 1f, .92f, true, 23f),
-        "START" to ControlConfig("START", .59f, .84f, 1f, .92f, true, 24f),
+        "SELECT" to ControlConfig("SELECT", .41f, .84f, 1f, .94f, true, 24f),
+        "BACK" to ControlConfig("BACK", .50f, .84f, 1f, .94f, true, 24f),
+        "START" to ControlConfig("START", .59f, .84f, 1f, .94f, true, 24f),
         "A" to ControlConfig("A", .82f, .76f, 1f, .95f, true, 30f),
         "B" to ControlConfig("B", .91f, .61f, 1f, .95f, true, 30f),
         "X" to ControlConfig("X", .73f, .61f, 1f, .95f, true, 30f),
         "Y" to ControlConfig("Y", .82f, .46f, 1f, .95f, true, 30f),
-        "L1" to ControlConfig("L1", .14f, .28f, 1f, .90f, true, 27f, false, true),
-        "L2" to ControlConfig("L2", .27f, .25f, 1f, .90f, true, 27f, false, true),
-        "R1" to ControlConfig("R1", .86f, .28f, 1f, .90f, true, 27f, false, true),
-        "R2" to ControlConfig("R2", .73f, .25f, 1f, .90f, true, 27f, false, true)
+        "L1" to ControlConfig("L1", .14f, .28f, 1f, .92f, true, 27f, false, true),
+        "L2" to ControlConfig("L2", .27f, .25f, 1f, .92f, true, 27f, false, true),
+        "R1" to ControlConfig("R1", .86f, .28f, 1f, .92f, true, 27f, false, true),
+        "R2" to ControlConfig("R2", .73f, .25f, 1f, .92f, true, 27f, false, true)
     )
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
@@ -170,13 +172,16 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     private fun updatePods() {
         val w = width.toFloat(); if (w <= 0f) return
         val r = dp(20f); val cy = sT + dp(14f) + r; val ls = sL + dp(16f); val re = w - sR - dp(16f)
-        podBt.set(ls, cy - r, ls + 2 * r, cy + r)
+        podBt.set(ls, cy - r, ls + dp(46f), cy + r)
         podSet.set(re - 2 * r, cy - r, re, cy + r)
         if (mode == ControllerMode.ARCADE) {
-            val g = dp(10f); val pw = dp(86f); val tr = podSet.left - g
-            podTeam.set(tr - pw, cy - r, tr, cy + r)
-            val fr = podTeam.left - g
-            podFlip.set(fr - 2 * r, cy - r, fr, cy + r)
+            val g = dp(10f); var rightEdge = podSet.left - g
+            if (selectedEdition.isNotEmpty() && activeFighterCode.isNotEmpty()) {
+                val pw = dp(86f)
+                podTeam.set(rightEdge - pw, cy - r, rightEdge, cy + r)
+                rightEdge = podTeam.left - g
+            } else podTeam.setEmpty()
+            podFlip.set(rightEdge - dp(54f), cy - r, rightEdge, cy + r)
         } else { podTeam.setEmpty(); podFlip.setEmpty() }
     }
 
@@ -192,23 +197,18 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun isActiveCtrl(c: ControlConfig) = mode != ControllerMode.ARCADE || when (c.id) {
-        "ABC" -> showAbcButton; "SP1" -> superLabels.getOrNull(0) != null
-        "SP2" -> superLabels.getOrNull(1) != null; "SP3" -> superLabels.getOrNull(2) != null; else -> true
+        "ABC" -> selectedEdition.isNotEmpty() && showAbcButton
+        "SP1" -> selectedEdition.isNotEmpty() && superLabels.getOrNull(0) != null
+        "SP2" -> selectedEdition.isNotEmpty() && superLabels.getOrNull(1) != null
+        "SP3" -> selectedEdition.isNotEmpty() && superLabels.getOrNull(2) != null
+        else -> true
     }
 
     private fun drawBg(c: Canvas, w: Float, h: Float) {
-        pFill.shader = LinearGradient(0f, 0f, 0f, h, theme.bg1, theme.bg2, Shader.TileMode.CLAMP)
+        pFill.shader = RadialGradient(w * .5f, h * .45f, max(w, h) * .72f, theme.bg1, theme.bg2, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h, pFill); pFill.shader = null
-        if (theme == GamepadTheme.DUALSENSE) {
-            pFill.color = 0x16FFFFFF; val s = dp(22f); var y = s
-            while (y < h) { var x = s; while (x < w) { c.drawCircle(x, y, dp(0.9f), pFill); x += s }; y += s }
-        } else if (theme == GamepadTheme.RAZER) {
-            pStrk.color = 0x1400E676; pStrk.strokeWidth = dp(1f); val s = dp(18f); var x = -h
-            while (x < w + h) { c.drawLine(x, 0f, x + h, h, pStrk); x += s }
-        } else if (theme == GamepadTheme.NEOGEO) {
-            pStrk.color = 0x12FFB300; pStrk.strokeWidth = dp(1f); val s = dp(16f); var y = s
-            while (y < h) { c.drawLine(0f, y, w, y, pStrk); y += s }
-        }
+        pFill.color = alp(theme.acc, 24); val step = dp(24f); var y = step * .5f
+        while (y < h) { var x = step * .5f; while (x < w) { c.drawCircle(x, y, dp(0.9f), pFill); x += step }; y += step }
     }
 
     private fun drawGrid(c: Canvas, w: Float, h: Float) {
@@ -221,17 +221,16 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     private fun drawCtrl(c: Canvas, cfg: ControlConfig, w: Float, h: Float) {
         val cx = cfg.cx * w; val cy = cfg.cy * h; val r = dp(cfg.rDp) * cfg.scale
         val pr = !editMode && btnPtrs.containsValue(cfg.id)
-        val am = if (!cfg.visible) 0.25f else cfg.alpha
-        val a = (255 * am).roundToInt()
-        c.save(); c.translate(cx, cy); if (pr) c.scale(0.92f, 0.92f)
+        val a = (255 * (if (!cfg.visible) .25f else cfg.alpha)).roundToInt()
+        c.save(); c.translate(cx, cy); if (pr) c.scale(.92f, .92f)
         when {
             cfg.isStick && mode == ControllerMode.STANDARD && standardLeftType == StandardLeftType.DPAD -> drawDpad(c, r, a)
             cfg.isStick -> drawStick(c, r, a)
-            cfg.id == "SELECT" -> drawSelect(c, r, a, pr)
-            cfg.id == "START" -> drawStart(c, r, a, pr)
-            cfg.id == "BACK" -> drawBack(c, r, a, pr)
-            cfg.isPill -> drawPill(c, cfg, r, a, pr)
-            else -> drawRound(c, cfg, r, a, pr)
+            cfg.id == "SELECT" -> drawSystemMetal(c, r, a, pr, 0)
+            cfg.id == "START" -> drawSystemMetal(c, r, a, pr, 1)
+            cfg.id == "BACK" -> drawSystemMetal(c, r, a, pr, 2)
+            cfg.isPill -> drawRecessedPill(c, cfg, r, a, pr)
+            else -> drawRecessedRound(c, cfg, r, a, pr)
         }
         c.restore()
         if (editMode) {
@@ -241,66 +240,76 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun drawStick(c: Canvas, r: Float, a: Int) {
-        pFill.color = alp(theme.fill, a); c.drawCircle(0f, 0f, r, pFill)
+        pFill.color = alp(0xAA04060B.toInt(), a); c.drawCircle(0f, dp(3f), r + dp(3f), pFill)
+        pFill.shader = RadialGradient(0f, 0f, r, alp(0xFF0A0E17.toInt(), a), alp(0xFF1A2232.toInt(), a), Shader.TileMode.CLAMP)
+        c.drawCircle(0f, 0f, r, pFill); pFill.shader = null
         pStrk.color = alp(if (macroLocked) 0xFFFFB300.toInt() else theme.acc, a); pStrk.strokeWidth = dp(2.2f); c.drawCircle(0f, 0f, r, pStrk)
-        pStrk.color = alp(0x44FFFFFF, a); pStrk.strokeWidth = dp(1f); c.drawCircle(0f, 0f, r * .62f, pStrk)
+        pStrk.color = alp(0x38FFFFFF, a); pStrk.strokeWidth = dp(1f); c.drawCircle(0f, 0f, r * .62f, pStrk)
         val kx = sx * r * .52f; val ky = sy * r * .52f; val kr = r * .42f
-        pFill.shader = RadialGradient(kx - kr * .25f, ky - kr * .25f, kr * 1.2f, alp(0xFF364258.toInt(), a), alp(0xFF0E131E.toInt(), a), Shader.TileMode.CLAMP)
+        pFill.color = alp(0x99000000.toInt(), a); c.drawCircle(kx, ky + dp(3f), kr, pFill)
+        pFill.shader = RadialGradient(kx - kr * .25f, ky - kr * .25f, kr * 1.25f, alp(0xFF3E4B64.toInt(), a), alp(0xFF0E131E.toInt(), a), Shader.TileMode.CLAMP)
         c.drawCircle(kx, ky, kr, pFill); pFill.shader = null
         pStrk.color = alp(theme.acc, a); pStrk.strokeWidth = dp(2f); c.drawCircle(kx, ky, kr, pStrk)
     }
 
     private fun drawDpad(c: Canvas, r: Float, a: Int) {
+        pFill.color = alp(0xAA04060B.toInt(), a); c.drawCircle(0f, dp(3f), r + dp(2f), pFill)
         pFill.color = alp(theme.fill, a); c.drawCircle(0f, 0f, r, pFill)
-        pStrk.color = alp(theme.stroke, a); pStrk.strokeWidth = dp(1.5f); c.drawCircle(0f, 0f, r, pStrk)
+        pStrk.color = alp(theme.stroke, a); pStrk.strokeWidth = dp(1.8f); c.drawCircle(0f, 0f, r, pStrk)
         val arm = r * .78f; val th = r * .28f
         path.reset(); path.moveTo(-th, -arm); path.lineTo(th, -arm); path.lineTo(th, -th); path.lineTo(arm, -th); path.lineTo(arm, th)
         path.lineTo(th, th); path.lineTo(th, arm); path.lineTo(-th, arm); path.lineTo(-th, th); path.lineTo(-arm, th); path.lineTo(-arm, -th); path.lineTo(-th, -th); path.close()
-        pFill.color = alp(0xFF1A2232.toInt(), a); c.drawPath(path, pFill)
+        pFill.color = alp(0xFF141A26.toInt(), a); c.drawPath(path, pFill)
         pStrk.color = alp(theme.acc, a); pStrk.strokeWidth = dp(1.8f); c.drawPath(path, pStrk)
         val h = if (stickPid != -1) hatFromStick() else 8
         if (h != 8) { val ang = (h - 2) * (Math.PI / 4.0); pFill.color = alp(theme.acc, 230); c.drawCircle((cos(ang) * r * .55f).toFloat(), (sin(ang) * r * .55f).toFloat(), r * .16f, pFill) }
     }
 
-    private fun drawCoin(c: Canvas, r: Float, a: Int, pr: Boolean) {
-        pFill.shader = LinearGradient(-r, -r, r, r, alp(0xFF475063.toInt(), a), alp(0xFF1B202C.toInt(), a), Shader.TileMode.CLAMP)
+    private fun drawSystemMetal(c: Canvas, r: Float, a: Int, pr: Boolean, kind: Int) {
+        pFill.color = alp(0xAA030508.toInt(), a); c.drawCircle(0f, dp(2.5f), r + dp(2.5f), pFill)
+        pFill.shader = LinearGradient(-r, -r, r, r, alp(0xFF4B5568.toInt(), a), alp(0xFF161B26.toInt(), a), Shader.TileMode.CLAMP)
         c.drawCircle(0f, 0f, r, pFill); pFill.shader = null
-        pStrk.color = alp(if (pr) theme.acc else 0xFFD0D8E8.toInt(), a); pStrk.strokeWidth = dp(2f); c.drawCircle(0f, 0f, r, pStrk)
-        pStrk.color = alp(0x88FFFFFF.toInt(), a); pStrk.strokeWidth = dp(1.2f); c.drawCircle(0f, 0f, r * .8f, pStrk)
-        pTxt.color = alp(theme.txt, a); pTxt.textSize = r * .4f; c.drawText("SELECT", 0f, pTxt.textSize * .36f, pTxt)
+        pFill.shader = RadialGradient(0f, r * .2f, r * .85f, alp(0xFF10141D.toInt(), a), alp(0xFF283040.toInt(), a), Shader.TileMode.CLAMP)
+        c.drawCircle(0f, 0f, r * .82f, pFill); pFill.shader = null
+        pStrk.color = alp(if (pr) theme.acc else 0xFFD0D8E8.toInt(), a); pStrk.strokeWidth = dp(if (pr) 2.3f else 1.7f); c.drawCircle(0f, 0f, r, pStrk)
+        pStrk.color = alp(0x77FFFFFF.toInt(), a); pStrk.strokeWidth = dp(1.1f); c.drawCircle(0f, 0f, r * .78f, pStrk)
+        val fg = alp(if (pr) theme.acc else theme.txt, a)
+        when (kind) {
+            0 -> { pTxt.color = fg; pTxt.textSize = r * .36f; c.drawText("SELECT", 0f, pTxt.textSize * .36f, pTxt) }
+            1 -> {
+                val t = r * .36f; path.reset(); path.moveTo(-t * .42f, -t * .72f); path.lineTo(t * .85f, 0f); path.lineTo(-t * .42f, t * .72f); path.close()
+                pFill.color = fg; c.drawPath(path, pFill)
+            }
+            else -> {
+                val s = r * .34f; pStrk.color = fg; pStrk.strokeWidth = dp(2.2f); pStrk.strokeCap = Paint.Cap.ROUND; pStrk.strokeJoin = Paint.Join.ROUND
+                path.reset(); path.moveTo(s, 0f); path.lineTo(-s, 0f); path.moveTo(-s * .22f, -s * .65f); path.lineTo(-s, 0f); path.lineTo(-s * .22f, s * .65f)
+                c.drawPath(path, pStrk)
+            }
+        }
     }
 
-    private fun drawStart(c: Canvas, r: Float, a: Int, pr: Boolean) {
-        val w = r * 1.15f; val h = r * .88f; rf.set(-w, -h, w, h)
-        pFill.color = alp(theme.fill, a); c.drawRoundRect(rf, h, h, pFill)
-        pStrk.color = alp(if (pr) theme.acc else theme.stroke, a); pStrk.strokeWidth = dp(if (pr) 2.6f else 1.6f); c.drawRoundRect(rf, h, h, pStrk)
-        val t = r * .38f; path.reset(); path.moveTo(-t * .45f, -t * .72f); path.lineTo(t * .85f, 0f); path.lineTo(-t * .45f, t * .72f); path.close()
-        pFill.color = alp(if (pr) theme.acc else theme.txt, a); c.drawPath(path, pFill)
-    }
-
-    private fun drawBack(c: Canvas, r: Float, a: Int, pr: Boolean) {
-        pFill.color = alp(theme.fill, a); c.drawCircle(0f, 0f, r, pFill)
-        pStrk.color = alp(if (pr) theme.acc else theme.stroke, a); pStrk.strokeWidth = dp(if (pr) 2.6f else 1.6f); c.drawCircle(0f, 0f, r, pStrk)
-        val s = r * .36f; pStrk.color = alp(if (pr) theme.acc else theme.txt, a); pStrk.strokeWidth = dp(2.2f); pStrk.strokeCap = Paint.Cap.ROUND; pStrk.strokeJoin = Paint.Join.ROUND
-        path.reset(); path.moveTo(s, 0f); path.lineTo(-s, 0f); path.moveTo(-s * .25f, -s * .68f); path.lineTo(-s, 0f); path.lineTo(-s * .25f, s * .68f)
-        c.drawPath(path, pStrk)
-    }
-
-    private fun drawRound(c: Canvas, cfg: ControlConfig, r: Float, a: Int, pr: Boolean) {
-        if (pr) { pFill.color = theme.accSoft; c.drawCircle(0f, 0f, r + dp(5f), pFill) }
-        pFill.color = alp(theme.fill, a); c.drawCircle(0f, 0f, r, pFill)
-        pStrk.color = alp(if (pr) theme.acc else theme.stroke, a); pStrk.strokeWidth = dp(if (pr) 2.8f else 1.6f); c.drawCircle(0f, 0f, r, pStrk)
-        pTxt.color = alp(if (pr) theme.acc else theme.txt, a); pTxt.textSize = if (cfg.id.length >= 3) r * .5f else r * .62f
+    private fun drawRecessedRound(c: Canvas, cfg: ControlConfig, r: Float, a: Int, pr: Boolean) {
+        if (pr) { pFill.color = theme.accSoft; c.drawCircle(0f, 0f, r + dp(6f), pFill) }
+        pFill.color = alp(0xAA030509.toInt(), a); c.drawCircle(0f, dp(2.5f), r + dp(2.5f), pFill)
+        pFill.shader = RadialGradient(0f, r * .18f, r, alp(0xFF0C1018.toInt(), a), alp(theme.fill, a), Shader.TileMode.CLAMP)
+        c.drawCircle(0f, 0f, r, pFill); pFill.shader = null
+        pStrk.color = alp(if (pr) theme.acc else theme.stroke, a); pStrk.strokeWidth = dp(if (pr) 2.8f else 1.8f); c.drawCircle(0f, 0f, r, pStrk)
+        pStrk.color = alp(0x35FFFFFF, a); pStrk.strokeWidth = dp(1f); c.drawCircle(0f, 0f, r * .82f, pStrk)
+        pTxt.color = alp(if (pr) theme.acc else theme.txt, a); pTxt.textSize = if (cfg.id.length >= 3) r * .48f else r * .6f
         c.drawText(cfg.id, 0f, pTxt.textSize * .36f, pTxt)
     }
 
-    private fun drawPill(c: Canvas, cfg: ControlConfig, r: Float, a: Int, pr: Boolean) {
+    private fun drawRecessedPill(c: Canvas, cfg: ControlConfig, r: Float, a: Int, pr: Boolean) {
         val hw = r * 1.45f; val hh = r * .72f
-        if (pr) { rf.set(-hw - dp(4f), -hh - dp(4f), hw + dp(4f), hh + dp(4f)); pFill.color = theme.accSoft; c.drawRoundRect(rf, hh + dp(4f), hh + dp(4f), pFill) }
-        rf.set(-hw, -hh, hw, hh); pFill.color = alp(theme.fill, a); c.drawRoundRect(rf, hh, hh, pFill)
-        pStrk.color = alp(if (pr || cfg.id.startsWith("SP")) theme.acc else theme.stroke, a); pStrk.strokeWidth = dp(if (pr) 2.6f else 1.6f); c.drawRoundRect(rf, hh, hh, pStrk)
+        if (pr) { rf.set(-hw - dp(5f), -hh - dp(5f), hw + dp(5f), hh + dp(5f)); pFill.color = theme.accSoft; c.drawRoundRect(rf, hh + dp(5f), hh + dp(5f), pFill) }
+        rf.set(-hw - dp(2f), -hh + dp(2f), hw + dp(2f), hh + dp(3f)); pFill.color = alp(0xAA030509.toInt(), a); c.drawRoundRect(rf, hh, hh, pFill)
+        rf.set(-hw, -hh, hw, hh)
+        pFill.shader = LinearGradient(0f, -hh, 0f, hh, alp(0xFF0D121C.toInt(), a), alp(theme.fill, a), Shader.TileMode.CLAMP)
+        c.drawRoundRect(rf, hh, hh, pFill); pFill.shader = null
+        pStrk.color = alp(if (pr || cfg.id.startsWith("SP")) theme.acc else theme.stroke, a); pStrk.strokeWidth = dp(if (pr) 2.6f else 1.7f); c.drawRoundRect(rf, hh, hh, pStrk)
+        rf.set(-hw + dp(3f), -hh + dp(3f), hw - dp(3f), hh - dp(3f)); pStrk.color = alp(0x33FFFFFF, a); pStrk.strokeWidth = dp(1f); c.drawRoundRect(rf, hh - dp(3f), hh - dp(3f), pStrk)
         val lbl = when (cfg.id) { "SP1" -> superLabels.getOrNull(0) ?: "SP1"; "SP2" -> superLabels.getOrNull(1) ?: "SP2"; "SP3" -> superLabels.getOrNull(2) ?: "SP3"; else -> cfg.id }
-        pTxt.color = alp(if (pr) theme.acc else theme.txt, a); pTxt.textSize = if (lbl.length >= 4) hh * .62f else hh * .72f
+        pTxt.color = alp(if (pr) theme.acc else theme.txt, a); pTxt.textSize = if (lbl.length >= 4) hh * .60f else hh * .70f
         c.drawText(lbl, 0f, pTxt.textSize * .36f, pTxt)
     }
 
@@ -319,33 +328,46 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     private fun drawPods(c: Canvas) {
         val conn = btState == BluetoothHidService.ConnState.CONNECTED; val ing = btState == BluetoothHidService.ConnState.CONNECTING
         val col = if (conn) 0xFF00E676.toInt() else if (ing) 0xFFFFB300.toInt() else 0xFFFF3B30.toInt()
-        if (conn || ing) { pStrk.color = alp(col, ((1f - pulse) * 160).roundToInt()); pStrk.strokeWidth = dp(2f); c.drawCircle(podBt.centerX(), podBt.centerY(), podBt.width() * .5f + dp(8f) * pulse, pStrk) }
-        drawPodBg(c, podBt, alp(col, 180))
-        val bx = podBt.centerX(); val by = podBt.centerY(); val s = podBt.width() * .24f
-        pStrk.color = col; pStrk.strokeWidth = dp(2f); pStrk.strokeCap = Paint.Cap.ROUND; pStrk.strokeJoin = Paint.Join.ROUND
-        path.reset(); path.moveTo(bx, by - s); path.lineTo(bx, by + s); path.lineTo(bx + s * .6f, by + s * .45f); path.lineTo(bx - s * .55f, by - s * .45f)
-        path.moveTo(bx, by - s); path.lineTo(bx + s * .6f, by - s * .45f); path.lineTo(bx - s * .55f, by + s * .45f); c.drawPath(path, pStrk)
-        if (!conn && !ing) { pStrk.strokeWidth = dp(2.3f); c.drawLine(bx - s * .85f, by + s * .85f, bx + s * .85f, by - s * .85f, pStrk) }
+        if (conn || ing) { pStrk.color = alp(col, ((1f - pulse) * 150).roundToInt()); pStrk.strokeWidth = dp(2f); c.drawRoundRect(RectF(podBt.left - dp(4f) * pulse, podBt.top - dp(4f) * pulse, podBt.right + dp(4f) * pulse, podBt.bottom + dp(4f) * pulse), podBt.height() * .6f, podBt.height() * .6f, pStrk) }
+        drawPodBg(c, podBt, alp(col, 190))
+        val bx = podBt.centerX(); val by = podBt.centerY(); val s = podBt.height() * .24f
+        pStrk.color = col; pStrk.strokeWidth = dp(1.9f); pStrk.strokeCap = Paint.Cap.ROUND; pStrk.strokeJoin = Paint.Join.ROUND
+        path.reset(); path.moveTo(bx, by - s); path.lineTo(bx, by + s); path.lineTo(bx + s * .55f, by + s * .42f); path.lineTo(bx - s * .5f, by - s * .42f)
+        path.moveTo(bx, by - s); path.lineTo(bx + s * .55f, by - s * .42f); path.lineTo(bx - s * .5f, by + s * .42f); c.drawPath(path, pStrk)
+        val arcR = s * 1.15f
+        pStrk.strokeWidth = dp(1.5f)
+        c.drawArc(bx - arcR * 1.25f, by - arcR * .75f, bx - arcR * .2f, by + arcR * .75f, 130f, 100f, false, pStrk)
+        c.drawArc(bx + arcR * .2f, by - arcR * .75f, bx + arcR * 1.25f, by + arcR * .75f, -50f, 100f, false, pStrk)
+        if (!conn && !ing) { pStrk.strokeWidth = dp(2.2f); c.drawLine(bx - s * 1.15f, by + s * .85f, bx + s * 1.15f, by - s * .85f, pStrk) }
 
         if (mode == ControllerMode.ARCADE) {
-            drawPodBg(c, podFlip, if (facingLeft) alp(theme.acc, 210) else 0x44FFFFFF)
-            val fx = podFlip.centerX(); val fy = podFlip.centerY(); val fs = podFlip.width() * .24f
-            pStrk.color = if (facingLeft) theme.acc else Color.WHITE; pStrk.strokeWidth = dp(1.8f)
-            path.reset(); path.moveTo(fx - fs, fy - fs * .45f); path.lineTo(fx + fs, fy - fs * .45f); path.lineTo(fx + fs * .45f, fy - fs * .95f)
-            path.moveTo(fx + fs, fy + fs * .45f); path.lineTo(fx - fs, fy + fs * .45f); path.lineTo(fx - fs * .45f, fy + fs * .95f); c.drawPath(path, pStrk)
-
-            drawPodBg(c, podTeam, alp(theme.acc, 180))
-            pTxt.color = Color.WHITE; pTxt.textSize = dp(13f); c.drawText("$activeFighterCode ↻", podTeam.centerX(), podTeam.centerY() + pTxt.textSize * .35f, pTxt)
+            drawPodBg(c, podFlip, alp(theme.acc, 180))
+            val fx = podFlip.centerX(); val fy = podFlip.centerY(); val off = dp(11f); val aw = dp(6.5f)
+            drawDirArrow(c, fx - off, fy, -aw, facingLeft)
+            drawDirArrow(c, fx + off, fy, aw, !facingLeft)
+            if (!podTeam.isEmpty) {
+                drawPodBg(c, podTeam, alp(theme.acc, 180))
+                pTxt.color = Color.WHITE; pTxt.textSize = dp(13f); c.drawText("$activeFighterCode ↻", podTeam.centerX(), podTeam.centerY() + pTxt.textSize * .35f, pTxt)
+            }
         }
-        drawPodBg(c, podSet, 0x44FFFFFF)
-        val gx = podSet.centerX(); val gy = podSet.centerY(); val go = podSet.width() * .26f
-        pStrk.color = Color.WHITE; pStrk.strokeWidth = dp(1.8f); c.drawCircle(gx, gy, go * .45f, pStrk); c.drawCircle(gx, gy, go * .78f, pStrk)
-        for (i in 0 until 8) { val ang = i * (Math.PI / 4.0); c.drawLine(gx + (cos(ang) * go * .78f).toFloat(), gy + (sin(ang) * go * .78f).toFloat(), gx + (cos(ang) * go * 1.12f).toFloat(), gy + (sin(ang) * go * 1.12f).toFloat(), pStrk) }
+        drawPodBg(c, podSet, 0x55FFFFFF)
+        val gx = podSet.centerX(); val gy = podSet.centerY(); val go = podSet.width() * .27f
+        pStrk.color = Color.WHITE; pStrk.strokeWidth = dp(1.8f); c.drawCircle(gx, gy, go * .35f, pStrk); c.drawCircle(gx, gy, go * .68f, pStrk)
+        for (i in 0 until 8) { val ang = i * (Math.PI / 4.0); c.drawLine(gx + (cos(ang) * go * .72f).toFloat(), gy + (sin(ang) * go * .72f).toFloat(), gx + (cos(ang) * go * 1.12f).toFloat(), gy + (sin(ang) * go * 1.12f).toFloat(), pStrk) }
+    }
+
+    private fun drawDirArrow(c: Canvas, cx: Float, cy: Float, dx: Float, lit: Boolean) {
+        if (lit) { pFill.color = theme.accSoft; c.drawCircle(cx, cy, dp(10f), pFill) }
+        pStrk.color = if (lit) theme.acc else 0x55FFFFFF; pStrk.strokeWidth = dp(if (lit) 2.4f else 1.5f)
+        pStrk.strokeCap = Paint.Cap.ROUND; pStrk.strokeJoin = Paint.Join.ROUND
+        path.reset(); path.moveTo(cx - dx, cy); path.lineTo(cx + dx, cy)
+        path.moveTo(cx + dx * .2f, cy - abs(dx) * .65f); path.lineTo(cx + dx, cy); path.lineTo(cx + dx * .2f, cy + abs(dx) * .65f)
+        c.drawPath(path, pStrk)
     }
 
     private fun drawPodBg(c: Canvas, r: RectF, strk: Int) {
-        val rad = r.height() * .5f; pFill.color = 0xB8141925.toInt(); c.drawRoundRect(r, rad, rad, pFill)
-        pStrk.color = strk; pStrk.strokeWidth = dp(1.3f); c.drawRoundRect(r, rad, rad, pStrk)
+        val rad = r.height() * .5f; pFill.color = 0xC8121722.toInt(); c.drawRoundRect(r, rad, rad, pFill)
+        pStrk.color = strk; pStrk.strokeWidth = dp(1.4f); c.drawRoundRect(r, rad, rad, pStrk)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
@@ -368,7 +390,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
                 val pod = hitPod(x, y)
                 if (pod != null) { podPtrs[pid] = pod; listener?.onHapticTap(); return true }
                 hitCtrl(x, y, false)?.let { c ->
-                    if (c.isStick) { if (!macroLocked && stickPid == -1) { stickPid = pid; updateStick(c, x, y); emit() } }
+                    if (c.isStick) { if (!macroLocked && stickPid == -1) { stickPid = pid; listener?.onHapticTap(); updateStick(c, x, y); emit() } }
                     else { btnPtrs[pid] = c.id; listener?.onHapticTap(); onBtn(c.id, true) }
                     invalidate()
                 }
@@ -379,9 +401,9 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
                 podPtrs.remove(pid)?.let { if (act != MotionEvent.ACTION_CANCEL && hitPod(x, y) == it) triggerPod(it) }
-                if (pid == stickPid) { stickPid = -1; sx = 0f; sy = 0f; emit(); invalidate() }
+                if (pid == stickPid) { stickPid = -1; sx = 0f; sy = 0f; lastStickSector = 8; emit(); invalidate() }
                 btnPtrs.remove(pid)?.let { onBtn(it, false); invalidate() }
-                if (act == MotionEvent.ACTION_CANCEL) { btnPtrs.clear(); podPtrs.clear(); stickPid = -1; sx = 0f; sy = 0f; emit(); invalidate() }
+                if (act == MotionEvent.ACTION_CANCEL) { btnPtrs.clear(); podPtrs.clear(); stickPid = -1; sx = 0f; sy = 0f; lastStickSector = 8; emit(); invalidate() }
             }
         }
         return true
@@ -389,7 +411,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
 
     private fun hitPod(x: Float, y: Float) = when {
         podBt.contains(x, y) -> "BT"; mode == ControllerMode.ARCADE && podFlip.contains(x, y) -> "FLIP"
-        mode == ControllerMode.ARCADE && podTeam.contains(x, y) -> "TEAM"; podSet.contains(x, y) -> "SET"; else -> null
+        mode == ControllerMode.ARCADE && !podTeam.isEmpty && podTeam.contains(x, y) -> "TEAM"; podSet.contains(x, y) -> "SET"; else -> null
     }
 
     private fun triggerPod(p: String) {
@@ -411,6 +433,11 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         val cx = st.cx * width; val cy = st.cy * height; val maxT = dp(st.rDp) * st.scale * .72f
         val dx = tx - cx; val dy = ty - cy; val d = hypot(dx, dy)
         if (d <= 0.001f) { sx = 0f; sy = 0f } else { val cl = min(d, maxT); sx = (dx / d) * (cl / maxT); sy = (dy / d) * (cl / maxT) }
+        val sec = hatFromStick()
+        if (sec != lastStickSector) {
+            if (sec != 8) listener?.onHapticTap()
+            lastStickSector = sec
+        }
     }
 
     private fun onBtn(id: String, down: Boolean) {
@@ -436,10 +463,19 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         }
         var hat = 8; var ax = 0; var ay = 0
         if (!macroLocked && stickPid != -1) {
-            if (mode == ControllerMode.STANDARD && standardLeftType == StandardLeftType.ANALOG) {
-                val dz = deadzonePct / 100f; val sens = sensitivityPct / 100f; val mag = hypot(sx, sy)
-                if (mag >= dz) { val adj = (((mag - dz) / (1f - dz).coerceAtLeast(.05f)) * sens).coerceIn(0f, 1f); ax = ((sx / mag) * adj * 127f).roundToInt().coerceIn(-127, 127); ay = ((sy / mag) * adj * 127f).roundToInt().coerceIn(-127, 127) }
-            } else hat = hatFromStick()
+            hat = hatFromStick()
+            if (hat != 8) {
+                if (mode == ControllerMode.STANDARD && standardLeftType == StandardLeftType.DPAD) {
+                    val xy = MoveCatalog.hatToXy(hat); ax = xy.first; ay = xy.second
+                } else {
+                    val dz = deadzonePct / 100f; val sens = sensitivityPct / 100f; val mag = hypot(sx, sy)
+                    if (mag >= dz) {
+                        val adj = (((mag - dz) / (1f - dz).coerceAtLeast(.05f)) * sens).coerceIn(0f, 1f)
+                        ax = ((sx / mag) * adj * 127f).roundToInt().coerceIn(-127, 127)
+                        ay = ((sy / mag) * adj * 127f).roundToInt().coerceIn(-127, 127)
+                    }
+                }
+            }
         }
         if (btn != lastB || hat != lastH || ax != lastX || ay != lastY) {
             lastB = btn; lastH = hat; lastX = ax; lastY = ay

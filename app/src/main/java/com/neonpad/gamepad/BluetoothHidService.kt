@@ -27,9 +27,9 @@ class BluetoothHidService : Service() {
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     companion object {
-        const val PREFS_NAME = "tv_gamepad_prefs_v7"
+        const val PREFS_NAME = "tv_gamepad_prefs_v9"
         private const val KEY_LAST_BT = "last_bt_addr"
-        private const val NOTIF_ID = 7071
+        private const val NOTIF_ID = 7091
         private const val CH_ID = "tv_gamepad_hid"
 
         val HID_REPORT_DESC = byteArrayOf(
@@ -44,12 +44,14 @@ class BluetoothHidService : Service() {
             0x01.toByte(), 0x81.toByte(), 0x42.toByte(), 0x75.toByte(), 0x04.toByte(), 0x95.toByte(),
             0x01.toByte(), 0x81.toByte(), 0x03.toByte(),
             0x05.toByte(), 0x01.toByte(), 0x09.toByte(), 0x30.toByte(), 0x09.toByte(), 0x31.toByte(),
-            0x15.toByte(), 0x81.toByte(), 0x25.toByte(), 0x7F.toByte(), 0x75.toByte(), 0x08.toByte(),
-            0x95.toByte(), 0x02.toByte(), 0x81.toByte(), 0x02.toByte(), 0xC0.toByte(),
+            0x09.toByte(), 0x32.toByte(), 0x15.toByte(), 0x81.toByte(), 0x25.toByte(), 0x7F.toByte(),
+            0x75.toByte(), 0x08.toByte(), 0x95.toByte(), 0x03.toByte(), 0x81.toByte(), 0x02.toByte(),
+            0xC0.toByte(),
             0x05.toByte(), 0x0C.toByte(), 0x09.toByte(), 0x01.toByte(), 0xA1.toByte(), 0x01.toByte(),
-            0x85.toByte(), 0x02.toByte(), 0x15.toByte(), 0x00.toByte(), 0x26.toByte(), 0xFF.toByte(),
-            0x03.toByte(), 0x19.toByte(), 0x00.toByte(), 0x2A.toByte(), 0xFF.toByte(), 0x03.toByte(),
-            0x75.toByte(), 0x10.toByte(), 0x95.toByte(), 0x01.toByte(), 0x81.toByte(), 0x00.toByte(), 0xC0.toByte()
+            0x85.toByte(), 0x02.toByte(), 0x15.toByte(), 0x00.toByte(), 0x26.toByte(), 0x9C.toByte(),
+            0x02.toByte(), 0x19.toByte(), 0x00.toByte(), 0x2A.toByte(), 0x9C.toByte(), 0x02.toByte(),
+            0x75.toByte(), 0x10.toByte(), 0x95.toByte(), 0x01.toByte(), 0x81.toByte(), 0x00.toByte(),
+            0xC0.toByte()
         )
     }
 
@@ -68,7 +70,9 @@ class BluetoothHidService : Service() {
         checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
             checkSelfPermission(Manifest.permission.BLUETOOTH_ADVERTISE) == PackageManager.PERMISSION_GRANTED
-    } else true
+    } else {
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    }
 
     fun initBluetooth() {
         if (!hasBtPermissions()) return
@@ -78,16 +82,37 @@ class BluetoothHidService : Service() {
         try { adapter.getProfileProxy(this, profileListener, BluetoothProfile.HID_DEVICE) } catch (_: SecurityException) {}
     }
 
+    fun getAdapter(): BluetoothAdapter? {
+        if (!hasBtPermissions()) return null
+        if (btAdapter == null) btAdapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+        return btAdapter
+    }
+
     @SuppressLint("MissingPermission")
     fun getPairedDevices(): List<BluetoothDevice> {
-        if (!hasBtPermissions()) return emptyList()
-        val adapter = btAdapter ?: (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return emptyList()
+        val adapter = getAdapter() ?: return emptyList()
         return try { adapter.bondedDevices?.toList() ?: emptyList() } catch (_: SecurityException) { emptyList() }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun startDiscovery(): Boolean {
+        val adapter = getAdapter() ?: return false
+        return try {
+            if (adapter.isDiscovering) adapter.cancelDiscovery()
+            adapter.startDiscovery()
+        } catch (_: SecurityException) { false }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun cancelDiscovery() {
+        val adapter = getAdapter() ?: return
+        try { if (adapter.isDiscovering) adapter.cancelDiscovery() } catch (_: SecurityException) {}
     }
 
     @SuppressLint("MissingPermission")
     fun connectToDevice(device: BluetoothDevice): Boolean {
         if (!hasBtPermissions()) return false
+        cancelDiscovery()
         val hid = hidDevice ?: run { initBluetooth(); return false }
         if (!isAppRegistered) registerHidApp()
         return try {
@@ -105,24 +130,31 @@ class BluetoothHidService : Service() {
     @SuppressLint("MissingPermission")
     fun disconnectCurrent() {
         if (!hasBtPermissions()) return
-        sendNeutralReport()
+        sendNeutralAll()
         val hid = hidDevice; val dev = hostDevice
         if (hid != null && dev != null) try { hid.disconnect(dev) } catch (_: SecurityException) {}
         hostDevice = null; connState = ConnState.DISCONNECTED; notifyState()
     }
 
     @SuppressLint("MissingPermission")
-    fun sendGamepadReport(buttons: Int, hat: Int = 8, x: Int = 0, y: Int = 0) {
+    fun sendGamepadReport(buttons: Int, hat: Int = 8, x: Int = 0, y: Int = 0, z: Int = 0) {
         if (!hasBtPermissions() || connState != ConnState.CONNECTED) return
         val hid = hidDevice ?: return; val dev = hostDevice ?: return
         val rep = byteArrayOf(
-            (buttons and 0xFF).toByte(), ((buttons ushr 8) and 0xFF).toByte(),
-            (hat and 0x0F).toByte(), x.coerceIn(-127, 127).toByte(), y.coerceIn(-127, 127).toByte()
+            (buttons and 0xFF).toByte(),
+            ((buttons ushr 8) and 0xFF).toByte(),
+            (hat and 0x0F).toByte(),
+            x.coerceIn(-127, 127).toByte(),
+            y.coerceIn(-127, 127).toByte(),
+            z.coerceIn(-127, 127).toByte()
         )
         try { hid.sendReport(dev, 1, rep) } catch (_: SecurityException) {}
     }
 
-    fun sendNeutralReport() = sendGamepadReport(0, 8, 0, 0)
+    fun sendNeutralAll() {
+        sendGamepadReport(0, 8, 0, 0, 0)
+        sendConsumerBack(false)
+    }
 
     @SuppressLint("MissingPermission")
     fun sendConsumerBack(pressed: Boolean) {
@@ -133,6 +165,7 @@ class BluetoothHidService : Service() {
     }
 
     fun shutdownAndExit() {
+        cancelDiscovery()
         cleanupHid()
         try { stopForeground(STOP_FOREGROUND_REMOVE) } catch (_: Exception) {}
         stopSelf()
@@ -141,7 +174,7 @@ class BluetoothHidService : Service() {
     @SuppressLint("MissingPermission")
     private fun cleanupHid() {
         if (hasBtPermissions()) {
-            sendNeutralReport()
+            sendNeutralAll()
             val hid = hidDevice; val dev = hostDevice
             if (hid != null && dev != null) try { hid.disconnect(dev) } catch (_: Exception) {}
             if (hid != null && isAppRegistered) try { hid.unregisterApp() } catch (_: Exception) {}
@@ -185,7 +218,7 @@ class BluetoothHidService : Service() {
                 BluetoothProfile.STATE_CONNECTED -> {
                     hostDevice = device; connState = ConnState.CONNECTED
                     device?.address?.let { prefs.edit().putString(KEY_LAST_BT, it).apply() }
-                    sendNeutralReport()
+                    sendNeutralAll()
                 }
                 BluetoothProfile.STATE_CONNECTING -> { hostDevice = device; connState = ConnState.CONNECTING }
                 else -> { hostDevice = null; connState = ConnState.DISCONNECTED }
