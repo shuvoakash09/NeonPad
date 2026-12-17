@@ -955,7 +955,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun onBtn(id: String, down: Boolean) {
-        if (id == "BACK") { listener?.onBackButtonChanged(down); activeButtons = if (down) (activeButtons or 0x1002) else (activeButtons and 0x1002.inv()); sendState(); return }
+        if (id == "BACK") { listener?.onBackButtonChanged(down); return }
         if (down && mode == ControllerMode.ARCADE && id.startsWith("SP")) { listener?.onTriggerMacro(id.drop(2).toInt() - 1); return }
         emit()
     }
@@ -1172,7 +1172,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     private fun getMacro(gid: String, f: String, slot: Int) = prefs.getString("cm_${gid}_${f}_$slot", null) ?: MoveCatalog.getDefaultMoves(gid, f).getOrElse(slot) { "" }
 
     override fun onGamepadStateChanged(buttons: Int, hat: Int, x: Int, y: Int) { hid?.sendGamepadReport(buttons, hat, x, y, 0) }
-    override fun onBackButtonChanged(pressed: Boolean) { hid?.sendConsumerBack(pressed) }
+    override fun onBackButtonChanged(pressed: Boolean) { hid?.sendConsumerBack(pressed); hid?.sendButtons(if (pressed) 0x1002 else 0, 8, 0, 0) }
     override fun onTriggerMacro(slotIndex: Int) {
         if (gameId.isEmpty() || team[activeSlot].isEmpty()) return
         val seq = getMacro(gameId, team[activeSlot], slotIndex)

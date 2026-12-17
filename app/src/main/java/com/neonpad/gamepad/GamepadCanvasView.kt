@@ -441,7 +441,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun onBtn(id: String, down: Boolean) {
-        if (id == "BACK") { listener?.onBackButtonChanged(down); activeButtons = if (down) (activeButtons or 0x1002) else (activeButtons and 0x1002.inv()); sendState(); return }
+        if (id == "BACK") { listener?.onBackButtonChanged(down); return }
         if (down && mode == ControllerMode.ARCADE && id.startsWith("SP")) { listener?.onTriggerMacro(id.drop(2).toInt() - 1); return }
         emit()
     }
