@@ -157,7 +157,7 @@ class BluetoothHidService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    fun sendConsumerBack(pressed: Boolean) {
+    fun sendConsumerBack(pressed: Boolean) { sendGamepad(if (pressed) 0x0002 else 0, 8, 0, 0);
         if (!hasBtPermissions() || connState != ConnState.CONNECTED) return
         val hid = hidDevice ?: return; val dev = hostDevice ?: return
         val rep = if (pressed) byteArrayOf(0x24.toByte(), 0x02.toByte()) else byteArrayOf(0x00.toByte(), 0x00.toByte())

@@ -260,7 +260,7 @@ class BluetoothHidService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    fun sendConsumerBack(pressed: Boolean) {
+    fun sendConsumerBack(pressed: Boolean) { sendGamepad(if (pressed) 0x0002 else 0, 8, 0, 0);
         if (!hasBtPermissions() || connState != ConnState.CONNECTED) return
         val hid = hidDevice ?: return; val dev = hostDevice ?: return
         val rep = if (pressed) byteArrayOf(0x24.toByte(), 0x02.toByte()) else byteArrayOf(0x00.toByte(), 0x00.toByte())
@@ -646,7 +646,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
 
     private fun defaults(m: ControllerMode): Map<String, ControlConfig> = if (m == ControllerMode.ARCADE) linkedMapOf(
         "JOY" to ControlConfig("JOY", .17f, .62f, 1f, .94f, true, 66f, true),
-        "SELECT" to ControlConfig("SELECT", .41f, .86f, 1f, .94f, true, 24f),
+        "COIN" to ControlConfig("COIN", .41f, .86f, 1f, .94f, true, 24f),
         "BACK" to ControlConfig("BACK", .50f, .86f, 1f, .94f, true, 24f),
         "START" to ControlConfig("START", .59f, .86f, 1f, .94f, true, 24f),
         "A" to ControlConfig("A", .70f, .73f, 1f, .95f, true, 30f),
@@ -662,7 +662,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         "SP3" to ControlConfig("SP3", .86f, .24f, 1f, .94f, true, 26f, false, true)
     ) else linkedMapOf(
         "JOY" to ControlConfig("JOY", .18f, .61f, 1f, .94f, true, 66f, true),
-        "SELECT" to ControlConfig("SELECT", .41f, .84f, 1f, .94f, true, 24f),
+        "COIN" to ControlConfig("COIN", .41f, .84f, 1f, .94f, true, 24f),
         "BACK" to ControlConfig("BACK", .50f, .84f, 1f, .94f, true, 24f),
         "START" to ControlConfig("START", .59f, .84f, 1f, .94f, true, 24f),
         "A" to ControlConfig("A", .82f, .76f, 1f, .95f, true, 30f),
@@ -740,7 +740,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         when {
             cfg.isStick && mode == ControllerMode.STANDARD && standardLeftType == StandardLeftType.DPAD -> drawDpad(c, r, a)
             cfg.isStick -> drawStick(c, r, a)
-            cfg.id == "SELECT" -> drawSystemMetal(c, r, a, pr, 0)
+            cfg.id == "COIN" -> drawSystemMetal(c, r, a, pr, 0)
             cfg.id == "START" -> drawSystemMetal(c, r, a, pr, 1)
             cfg.id == "BACK" -> drawSystemMetal(c, r, a, pr, 2)
             cfg.isPill -> drawRecessedPill(c, cfg, r, a, pr)
@@ -789,7 +789,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         pStrk.color = alp(0x77FFFFFF.toInt(), a); pStrk.strokeWidth = dp(1.1f); c.drawCircle(0f, 0f, r * .78f, pStrk)
         val fg = alp(if (pr) theme.acc else theme.txt, a)
         when (kind) {
-            0 -> { pTxt.color = fg; pTxt.textSize = r * .36f; c.drawText("SELECT", 0f, pTxt.textSize * .36f, pTxt) }
+            0 -> { pTxt.color = fg; pTxt.textSize = r * .36f; c.drawText("COIN", 0f, pTxt.textSize * .36f, pTxt) }
             1 -> {
                 val t = r * .36f; path.reset(); path.moveTo(-t * .42f, -t * .72f); path.lineTo(t * .85f, 0f); path.lineTo(-t * .42f, t * .72f); path.close()
                 pFill.color = fg; c.drawPath(path, pFill)
@@ -973,7 +973,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
             "AB" -> MoveCatalog.BTN_A or MoveCatalog.BTN_B; "BC" -> MoveCatalog.BTN_B or MoveCatalog.BTN_C
             "CD" -> MoveCatalog.BTN_C or MoveCatalog.BTN_D; "ABC" -> MoveCatalog.BTN_A or MoveCatalog.BTN_B or MoveCatalog.BTN_C
             "X" -> MoveCatalog.BTN_X; "Y" -> MoveCatalog.BTN_Y; "L1" -> MoveCatalog.BTN_L1; "R1" -> MoveCatalog.BTN_R1
-            "L2" -> MoveCatalog.BTN_L2; "R2" -> MoveCatalog.BTN_R2; "SELECT" -> 0x0500; "START" -> 0x0A00; else -> 0
+            "L2" -> MoveCatalog.BTN_L2; "R2" -> MoveCatalog.BTN_R2; "COIN" -> 0x0440; "START" -> 0x0A00; else -> 0
         }
         var hat = 8; var ax = 0; var ay = 0
         if (!macroLocked && stickPid != -1) {
