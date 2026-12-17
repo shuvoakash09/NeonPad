@@ -256,7 +256,7 @@ class BluetoothHidService : Service() {
         val rep = byteArrayOf(
             (buttons and 0xFF).toByte(),
             ((buttons ushr 8) and 0xFF).toByte(),
-            (hat and 0x0F).toByte(),
+            0x08.toByte(),
             x.coerceIn(-127, 127).toByte(),
             y.coerceIn(-127, 127).toByte(),
             z.coerceIn(-127, 127).toByte()
