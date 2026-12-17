@@ -227,7 +227,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         when {
             cfg.isStick && mode == ControllerMode.STANDARD && standardLeftType == StandardLeftType.DPAD -> drawDpad(c, r, a)
             cfg.isStick -> drawStick(c, r, a)
-            cfg.id == "SELECT" -> drawCoin(c, r, a, pr)
+            cfg.(id == "SELECT" || id == "START" || id == "BACK") -> drawCoin(c, r, a, pr)
             cfg.id == "START" -> drawStart(c, r, a, pr)
             cfg.id == "BACK" -> drawBack(c, r, a, pr)
             cfg.isPill -> drawPill(c, cfg, r, a, pr)
