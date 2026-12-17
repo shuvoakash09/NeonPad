@@ -6,7 +6,7 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
-        <item name="android:windowKeepScreenOn">true</item>
+        <item name="android:keepScreenOn">true</item>
     </style>
 
     <style name="NeonDialog" parent="@android:style/Theme.Material.Dialog.Alert">
