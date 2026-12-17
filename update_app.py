@@ -325,7 +325,7 @@ class BluetoothHidService : Service() {
     private fun registerHidApp() {
         if (!hasBtPermissions()) return
         val hid = hidDevice ?: return
-        val sdp = BluetoothHidDeviceAppSdpSettings("TV GAMEPAD", "Composite Gamepad & Hotkeys", "TV GAMEPAD", BluetoothHidDevice.SUBCLASS2_GAMEPAD, HID_REPORT_DESC)
+        val sdp = BluetoothHidDeviceAppSdpSettings("Wireless Controller", "Composite Gamepad & Hotkeys", "TV GAMEPAD", BluetoothHidDevice.SUBCLASS2_GAMEPAD, HID_REPORT_DESC)
         try { hid.registerApp(sdp, null, null, executor, hidCallback) } catch (_: SecurityException) {}
     }
 
