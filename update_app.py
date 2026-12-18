@@ -301,10 +301,10 @@ class BluetoothHidService : Service() {
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     companion object {
-        const var PREFS_NAME = "tv_gamepad_prefs_v11"
-        private const var KEY_LAST_BT = "last_bt_addr"
-        private const var NOTIF_ID = 7111
-        private const var CH_ID = "tv_gamepad_hid"
+        const val PREFS_NAME = "tv_gamepad_prefs_v11"
+        private const val KEY_LAST_BT = "last_bt_addr"
+        private const val NOTIF_ID = 7111
+        private const val CH_ID = "tv_gamepad_hid"
 
         var HID_REPORT_DESC = byteArrayOf(
             0x05.toByte(), 0x01.toByte(), 0x09.toByte(), 0x05.toByte(), 0xA1.toByte(), 0x01.toByte(),
@@ -547,22 +547,22 @@ import android.os.Looper
 data class GameSpec(val id: String, val chip: String, val supers: List<String?>, val hasAbc: Boolean, val roster: List<String>)
 
 object MoveCatalog {
-    const var BTN_A = 0x0001; const var BTN_B = 0x0002; const var BTN_C = 0x0008; const var BTN_D = 0x0010
-    const var BTN_X = 0x0008; const var BTN_Y = 0x0010; const var BTN_L1 = 0x0040; const var BTN_R1 = 0x0080
-    const var BTN_L2 = 0x0100; const var BTN_R2 = 0x0200
-    const var BTN_COIN = 0x0400
-    const var BTN_START = 0x0800
-    const var BTN_L3 = 0x2000
-    const var BTN_R3 = 0x4000
-    const var KEY_SPACE = 0x2C
+    const val BTN_A = 0x0001; const val BTN_B = 0x0002; const val BTN_C = 0x0008; const val BTN_D = 0x0010
+    const val BTN_X = 0x0008; const val BTN_Y = 0x0010; const val BTN_L1 = 0x0040; const val BTN_R1 = 0x0080
+    const val BTN_L2 = 0x0100; const val BTN_R2 = 0x0200
+    const val BTN_COIN = 0x0400
+    const val BTN_START = 0x0800
+    const val BTN_L3 = 0x2000
+    const val BTN_R3 = 0x4000
+    const val KEY_SPACE = 0x2C
 
     // Motions (facing right: L = back, R = forward). A final "+X" token means direction and button together.
-    private const var QCF = "D DF R"
-    private const var QCB = "D DB L"
-    private const var HCF = "L DB D DF R"
-    private const var HCB = "R DF D DB L"
-    private const var DPM = "R D DF"
-    private const var F360 = "R DF D DB L UB U UF"
+    private const val QCF = "D DF R"
+    private const val QCB = "D DB L"
+    private const val HCF = "L DB D DF R"
+    private const val HCB = "R DF D DB L"
+    private const val DPM = "R D DF"
+    private const val F360 = "R DF D DB L UB U UF"
 
     // ------------------------------------------------------------------ strictly isolated rosters (authentic arcade names)
     private var r97 = listOf("KYO", "BENIMARU", "GORO DAIMON", "TERRY", "RYO", "ROBERT", "YURI", "LEONA", "RALF", "CLARK", "ATHENA", "SIE KENSOU", "CHIN", "KIM", "CHANG", "CHOI", "MAI", "IORI", "CHIZURU", "SHINGO", "YASHIRO", "SHERMIE", "CHRIS", "BILLY", "YAMAZAKI", "BLUE MARY", "OROCHI", "O. IORI", "O. LEONA", "O. YASHIRO", "O. SHERMIE", "O. CHRIS")
@@ -1482,10 +1482,10 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     private fun dm(col: Int) = if (oledDim) alp(col, 153) else col
 
     private companion object {
-        const var PRESS_SCALE = .94f
-        const var OLED_K = .6f
-        const var DIR_DEBOUNCE_MS = 25L
-        const var TURBO_HALF_MS = 33L
+        const val PRESS_SCALE = .94f
+        const val OLED_K = .6f
+        const val DIR_DEBOUNCE_MS = 25L
+        const val TURBO_HALF_MS = 33L
     }
 
     private fun alp(col: Int, a: Int) = Color.argb((Color.alpha(col) * a / 255).coerceIn(0, 255), Color.red(col), Color.green(col), Color.blue(col))
@@ -2555,7 +2555,7 @@ class IconView(ctx: Context, private val kind: Int) : View(ctx) {
             }
         }
     }
-    companion object { const var GRID = 0; const var RESET = 1; const var CLOSE = 2; const var CHECK = 3 }
+    companion object { const val GRID = 0; const val RESET = 1; const val CLOSE = 2; const val CHECK = 3 }
 }
 '''
 
