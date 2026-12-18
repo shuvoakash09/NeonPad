@@ -288,9 +288,9 @@ class BluetoothHidService : Service() {
     enum class ConnState { DISCONNECTED, CONNECTING, CONNECTED }
     inner class LocalBinder : Binder() { fun getService(): BluetoothHidService = this@BluetoothHidService }
 
-    private val binder = LocalBinder()
-    private val executor = Executors.newSingleThreadExecutor()
-    private val svcHandler = Handler(Looper.getMainLooper())
+    private var binder = LocalBinder()
+    private var executor = Executors.newSingleThreadExecutor()
+    private var svcHandler = Handler(Looper.getMainLooper())
     private var btAdapter: BluetoothAdapter? = null
     private var hidDevice: BluetoothHidDevice? = null
     private var hostDevice: BluetoothDevice? = null
@@ -301,12 +301,12 @@ class BluetoothHidService : Service() {
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     companion object {
-        const val PREFS_NAME = "tv_gamepad_prefs_v11"
-        private const val KEY_LAST_BT = "last_bt_addr"
-        private const val NOTIF_ID = 7111
-        private const val CH_ID = "tv_gamepad_hid"
+        const var PREFS_NAME = "tv_gamepad_prefs_v11"
+        private const var KEY_LAST_BT = "last_bt_addr"
+        private const var NOTIF_ID = 7111
+        private const var CH_ID = "tv_gamepad_hid"
 
-        val HID_REPORT_DESC = byteArrayOf(
+        var HID_REPORT_DESC = byteArrayOf(
             0x05.toByte(), 0x01.toByte(), 0x09.toByte(), 0x05.toByte(), 0xA1.toByte(), 0x01.toByte(),
             0x85.toByte(), 0x01.toByte(),
             0x05.toByte(), 0x09.toByte(), 0x19.toByte(), 0x01.toByte(), 0x29.toByte(), 0x10.toByte(),
@@ -360,7 +360,7 @@ class BluetoothHidService : Service() {
 
     fun initBluetooth() {
         if (!hasBtPermissions()) return
-        val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return
+        var adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return
         btAdapter = adapter
         if (!adapter.isEnabled || hidDevice != null) return
         try { adapter.getProfileProxy(this, profileListener, BluetoothProfile.HID_DEVICE) } catch (_: SecurityException) {}
@@ -374,19 +374,19 @@ class BluetoothHidService : Service() {
 
     @SuppressLint("MissingPermission")
     fun getPairedDevices(): List<BluetoothDevice> {
-        val adapter = getAdapter() ?: return emptyList()
+        var adapter = getAdapter() ?: return emptyList()
         return try { adapter.bondedDevices?.toList() ?: emptyList() } catch (_: SecurityException) { emptyList() }
     }
 
     @SuppressLint("MissingPermission")
     fun startDiscovery(): Boolean {
-        val adapter = getAdapter() ?: return false
+        var adapter = getAdapter() ?: return false
         return try { if (adapter.isDiscovering) adapter.cancelDiscovery(); adapter.startDiscovery() } catch (_: SecurityException) { false }
     }
 
     @SuppressLint("MissingPermission")
     fun cancelDiscovery() {
-        val adapter = getAdapter() ?: return
+        var adapter = getAdapter() ?: return
         try { if (adapter.isDiscovering) adapter.cancelDiscovery() } catch (_: SecurityException) {}
     }
 
@@ -394,7 +394,7 @@ class BluetoothHidService : Service() {
     fun connectToDevice(device: BluetoothDevice): Boolean {
         if (!hasBtPermissions()) return false
         cancelDiscovery()
-        val hid = hidDevice ?: run { initBluetooth(); return false }
+        var hid = hidDevice ?: run { initBluetooth(); return false }
         if (!isAppRegistered) registerHidApp()
         return try {
             hostDevice = device; connState = ConnState.CONNECTING; notifyState()
@@ -410,8 +410,8 @@ class BluetoothHidService : Service() {
     }
 
     fun reconnectLastDevice(): Boolean {
-        val addr = getLastDeviceAddress() ?: return false
-        val dev = getPairedDevices().firstOrNull { it.address == addr } ?: return false
+        var addr = getLastDeviceAddress() ?: return false
+        var dev = getPairedDevices().firstOrNull { it.address == addr } ?: return false
         return connectToDevice(dev)
     }
 
@@ -419,7 +419,7 @@ class BluetoothHidService : Service() {
     fun disconnectCurrent() {
         if (!hasBtPermissions()) return
         sendNeutralAll()
-        val hid = hidDevice; val dev = hostDevice
+        var hid = hidDevice; var dev = hostDevice
         if (hid != null && dev != null) try { hid.disconnect(dev) } catch (_: SecurityException) {}
         hostDevice = null; connState = ConnState.DISCONNECTED; notifyState()
     }
@@ -427,8 +427,8 @@ class BluetoothHidService : Service() {
     @SuppressLint("MissingPermission")
     fun sendGamepadReport(buttons: Int, hat: Int = 8, x: Int = 0, y: Int = 0, z: Int = 0) {
         if (!hasBtPermissions() || connState != ConnState.CONNECTED) return
-        val hid = hidDevice ?: return; val dev = hostDevice ?: return
-        val rep = byteArrayOf(
+        var hid = hidDevice ?: return; var dev = hostDevice ?: return
+        var rep = byteArrayOf(
             (buttons and 0xFF).toByte(),
             ((buttons ushr 8) and 0xFF).toByte(),
             (if (hat in 0..7) hat else 8).toByte(),
@@ -442,16 +442,16 @@ class BluetoothHidService : Service() {
     @SuppressLint("MissingPermission")
     fun sendConsumerBack(pressed: Boolean) {
         if (!hasBtPermissions() || connState != ConnState.CONNECTED) return
-        val hid = hidDevice ?: return; val dev = hostDevice ?: return
-        val rep = if (pressed) byteArrayOf(0x24.toByte(), 0x02.toByte()) else byteArrayOf(0x00.toByte(), 0x00.toByte())
+        var hid = hidDevice ?: return; var dev = hostDevice ?: return
+        var rep = if (pressed) byteArrayOf(0x24.toByte(), 0x02.toByte()) else byteArrayOf(0x00.toByte(), 0x00.toByte())
         try { hid.sendReport(dev, 2, rep) } catch (_: SecurityException) {}
     }
 
     @SuppressLint("MissingPermission")
     fun sendKeyboardKey(keyCode: Int) {
         if (!hasBtPermissions() || connState != ConnState.CONNECTED) return
-        val hid = hidDevice ?: return; val dev = hostDevice ?: return
-        val rep = byteArrayOf(
+        var hid = hidDevice ?: return; var dev = hostDevice ?: return
+        var rep = byteArrayOf(
             0x00.toByte(), 0x00.toByte(), (keyCode and 0xFF).toByte(),
             0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte(), 0x00.toByte()
         )
@@ -480,7 +480,7 @@ class BluetoothHidService : Service() {
     private fun cleanupHid() {
         if (hasBtPermissions()) {
             sendNeutralAll()
-            val hid = hidDevice; val dev = hostDevice
+            var hid = hidDevice; var dev = hostDevice
             if (hid != null && dev != null) try { hid.disconnect(dev) } catch (_: Exception) {}
             if (hid != null && isAppRegistered) try { hid.unregisterApp() } catch (_: Exception) {}
             try { if (hid != null) btAdapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, hid) } catch (_: Exception) {}
@@ -489,9 +489,9 @@ class BluetoothHidService : Service() {
     }
 
     private fun startNotif() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        var nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(NotificationChannel(CH_ID, "TV GAMEPAD HID", NotificationManager.IMPORTANCE_LOW))
-        val n = Notification.Builder(this, CH_ID).setContentTitle("TV GAMEPAD")
+        var n = Notification.Builder(this, CH_ID).setContentTitle("TV GAMEPAD")
             .setContentText("Bluetooth HID Active").setSmallIcon(R.drawable.ic_bt_notif).setOngoing(true).build()
         try { startForeground(NOTIF_ID, n) } catch (_: Exception) {}
     }
@@ -499,12 +499,12 @@ class BluetoothHidService : Service() {
     @SuppressLint("MissingPermission")
     private fun registerHidApp() {
         if (!hasBtPermissions()) return
-        val hid = hidDevice ?: return
-        val sdp = BluetoothHidDeviceAppSdpSettings("Wireless Controller", "Composite Gamepad & Hotkeys", "TV GAMEPAD", BluetoothHidDevice.SUBCLASS2_GAMEPAD, HID_REPORT_DESC)
+        var hid = hidDevice ?: return
+        var sdp = BluetoothHidDeviceAppSdpSettings("Wireless Controller", "Composite Gamepad & Hotkeys", "TV GAMEPAD", BluetoothHidDevice.SUBCLASS2_GAMEPAD, HID_REPORT_DESC)
         try { hid.registerApp(sdp, null, null, executor, hidCallback) } catch (_: SecurityException) {}
     }
 
-    private val profileListener = object : BluetoothProfile.ServiceListener {
+    private var profileListener = object : BluetoothProfile.ServiceListener {
         override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
             if (profile == BluetoothProfile.HID_DEVICE && proxy is BluetoothHidDevice) { hidDevice = proxy; registerHidApp() }
         }
@@ -513,7 +513,7 @@ class BluetoothHidService : Service() {
         }
     }
 
-    private val hidCallback = object : BluetoothHidDevice.Callback() {
+    private var hidCallback = object : BluetoothHidDevice.Callback() {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
             isAppRegistered = registered; if (registered && pluggedDevice != null) hostDevice = pluggedDevice
             if (registered && autoReconnectArmed) { autoReconnectArmed = false; svcHandler.postDelayed({ if (connState == ConnState.DISCONNECTED) reconnectLastDevice() }, 500L) }
@@ -547,42 +547,42 @@ import android.os.Looper
 data class GameSpec(val id: String, val chip: String, val supers: List<String?>, val hasAbc: Boolean, val roster: List<String>)
 
 object MoveCatalog {
-    const val BTN_A = 0x0001; const val BTN_B = 0x0002; const val BTN_C = 0x0008; const val BTN_D = 0x0010
-    const val BTN_X = 0x0008; const val BTN_Y = 0x0010; const val BTN_L1 = 0x0040; const val BTN_R1 = 0x0080
-    const val BTN_L2 = 0x0100; const val BTN_R2 = 0x0200
-    const val BTN_COIN = 0x0400
-    const val BTN_START = 0x0800
-    const val BTN_L3 = 0x2000
-    const val BTN_R3 = 0x4000
-    const val KEY_SPACE = 0x2C
+    const var BTN_A = 0x0001; const var BTN_B = 0x0002; const var BTN_C = 0x0008; const var BTN_D = 0x0010
+    const var BTN_X = 0x0008; const var BTN_Y = 0x0010; const var BTN_L1 = 0x0040; const var BTN_R1 = 0x0080
+    const var BTN_L2 = 0x0100; const var BTN_R2 = 0x0200
+    const var BTN_COIN = 0x0400
+    const var BTN_START = 0x0800
+    const var BTN_L3 = 0x2000
+    const var BTN_R3 = 0x4000
+    const var KEY_SPACE = 0x2C
 
     // Motions (facing right: L = back, R = forward). A final "+X" token means direction and button together.
-    private const val QCF = "D DF R"
-    private const val QCB = "D DB L"
-    private const val HCF = "L DB D DF R"
-    private const val HCB = "R DF D DB L"
-    private const val DPM = "R D DF"
-    private const val F360 = "R DF D DB L UB U UF"
+    private const var QCF = "D DF R"
+    private const var QCB = "D DB L"
+    private const var HCF = "L DB D DF R"
+    private const var HCB = "R DF D DB L"
+    private const var DPM = "R D DF"
+    private const var F360 = "R DF D DB L UB U UF"
 
     // ------------------------------------------------------------------ strictly isolated rosters (authentic arcade names)
-    private val r97 = listOf("KYO", "BENIMARU", "GORO DAIMON", "TERRY", "RYO", "ROBERT", "YURI", "LEONA", "RALF", "CLARK", "ATHENA", "SIE KENSOU", "CHIN", "KIM", "CHANG", "CHOI", "MAI", "IORI", "CHIZURU", "SHINGO", "YASHIRO", "SHERMIE", "CHRIS", "BILLY", "YAMAZAKI", "BLUE MARY", "OROCHI", "O. IORI", "O. LEONA", "O. YASHIRO", "O. SHERMIE", "O. CHRIS")
-    private val r98 = listOf("KYO", "BENIMARU", "GORO DAIMON", "TERRY", "RYO", "ROBERT", "TAKUMA", "YURI", "LEONA", "RALF", "CLARK", "ATHENA", "SIE KENSOU", "CHIN", "KIM", "CHANG", "CHOI", "MAI", "IORI", "MATURE", "VICE", "YASHIRO", "SHERMIE", "CHRIS", "BILLY", "YAMAZAKI", "BLUE MARY", "HEIDERN", "SAISYU", "LUCKY", "BRIAN", "RUGAL")
-    private val r99 = listOf("K'", "MAXIMA", "WHIP", "KYO", "IORI", "BENIMARU", "SHINGO", "TERRY", "RYO", "ROBERT", "YURI", "TAKUMA", "ATHENA", "SIE KENSOU", "BAO", "KIM", "CHOI", "CHANG", "JHUN", "LEONA", "RALF", "CLARK", "MAI", "BLUE MARY", "KASUMI TODOH", "LI XIANGFEI", "KRIZALID", "KYO-1", "KYO-2")
-    private val r2001 = listOf("K'", "MAXIMA", "WHIP", "LIN", "KYO", "IORI", "BENIMARU", "GORO DAIMON", "TERRY", "RYO", "ROBERT", "YURI", "TAKUMA", "ATHENA", "SIE KENSOU", "BAO", "KIM", "CHOI", "CHANG", "MAY LEE", "LEONA", "RALF", "CLARK", "HEIDERN", "MAI", "BLUE MARY", "HINAKO", "LI XIANGFEI", "KULA", "ANGEL", "FOXY", "K9999", "VANESSA", "RAMON", "SETH", "IGNIZ", "ZERO")
-    private val r2002 = listOf("KYO", "KUSANAGI", "BENIMARU", "GORO DAIMON", "TERRY", "RYO", "ROBERT", "TAKUMA", "LEONA", "RALF", "CLARK", "ATHENA", "SIE KENSOU", "CHIN", "KIM", "JHUN", "CHANG", "MAI", "YURI", "MAY LEE", "KING", "IORI", "MATURE", "VICE", "YASHIRO", "SHERMIE", "CHRIS", "BILLY", "YAMAZAKI", "BLUE MARY", "K'", "MAXIMA", "WHIP", "K9999", "ANGEL", "KULA", "RUGAL", "GOENITZ", "SHINGO", "GEESE", "O. IORI", "OROCHI", "O. YASHIRO", "O. SHERMIE", "O. CHRIS")
-    private val r2002third = (r2002 + listOf("BAO", "O. LEONA", "IGNIZ", "ZERO", "KRIZALID")).distinct()
-    private val r2003 = listOf("ASH", "DUO LON", "SHEN WOO", "ADELHEID", "MUKAI", "KYO", "IORI", "TERRY", "RYO", "MAI", "K9999", "KULA", "CHIZURU")
-    private val r2004 = listOf("KUSANAGI", "KYO", "IORI", "K9999", "KULA", "ANGEL", "MAI", "TERRY", "RYO", "ROBERT", "YURI", "ATHENA", "SIE KENSOU", "BAO", "KIM", "CHOI", "CHANG", "BENIMARU", "GORO DAIMON", "LEONA", "RALF", "CLARK", "WHIP", "VANESSA", "RAMON", "SETH", "CHRIS", "SHERMIE", "YASHIRO", "O. CHRIS", "O. SHERMIE", "O. YASHIRO", "O. IORI", "O. LEONA", "BLUE MARY", "YAMAZAKI", "BILLY", "RUGAL", "OMEGA RUGAL", "GEESE", "KRAUSER", "MR. BIG", "MAXIMA", "TAKUMA", "HINAKO", "JHUN")
-    private val r2005 = (listOf("KYO", "IORI", "K9999", "KULA", "KUSANAGI", "O. IORI", "O. LEONA", "OMEGA RUGAL", "OROCHI", "IGNIZ", "ZERO", "KRIZALID") + r2004).distinct()
-    private val rXI = listOf("ASH", "OSWALD", "ELISABETH", "SHEN WOO", "DUO LON", "ADELHEID", "MUKAI", "MAGAKI", "SHINGO", "TIZOC", "B. JENET", "KYO", "IORI", "TERRY", "RYO", "K9999", "KULA", "GEESE", "MR. BIG")
-    private val rROD = listOf("BILLY", "JIMMY", "LYNN", "RADEL", "ANNIE", "CASSANDRA", "ONI", "PEPE", "PUPA", "SONIA", "ELIAS", "MR. JONES", "ABUBO", "JOHANN")
-    private val rSF = listOf("RYU", "KEN", "AKUMA", "CHUN-LI", "GUILE", "SAGAT", "M. BISON", "CAMMY", "ZANGIEF", "DHALSIM", "VEGA", "BLANKA")
-    private val rDD = listOf("BILLY", "JIMMY", "ABOBO", "BURNOV", "MARIAN", "SHU")
-    private val rS3 = listOf("KAG", "FAL", "KON", "RED", "BYA", "OKU")
-    private val rTK = listOf("HEIHACHI", "PAUL", "LAW", "KING", "HWOARANG", "NINA", "EDDY", "BRYAN")
+    private var r97 = listOf("KYO", "BENIMARU", "GORO DAIMON", "TERRY", "RYO", "ROBERT", "YURI", "LEONA", "RALF", "CLARK", "ATHENA", "SIE KENSOU", "CHIN", "KIM", "CHANG", "CHOI", "MAI", "IORI", "CHIZURU", "SHINGO", "YASHIRO", "SHERMIE", "CHRIS", "BILLY", "YAMAZAKI", "BLUE MARY", "OROCHI", "O. IORI", "O. LEONA", "O. YASHIRO", "O. SHERMIE", "O. CHRIS")
+    private var r98 = listOf("KYO", "BENIMARU", "GORO DAIMON", "TERRY", "RYO", "ROBERT", "TAKUMA", "YURI", "LEONA", "RALF", "CLARK", "ATHENA", "SIE KENSOU", "CHIN", "KIM", "CHANG", "CHOI", "MAI", "IORI", "MATURE", "VICE", "YASHIRO", "SHERMIE", "CHRIS", "BILLY", "YAMAZAKI", "BLUE MARY", "HEIDERN", "SAISYU", "LUCKY", "BRIAN", "RUGAL")
+    private var r99 = listOf("K'", "MAXIMA", "WHIP", "KYO", "IORI", "BENIMARU", "SHINGO", "TERRY", "RYO", "ROBERT", "YURI", "TAKUMA", "ATHENA", "SIE KENSOU", "BAO", "KIM", "CHOI", "CHANG", "JHUN", "LEONA", "RALF", "CLARK", "MAI", "BLUE MARY", "KASUMI TODOH", "LI XIANGFEI", "KRIZALID", "KYO-1", "KYO-2")
+    private var r2001 = listOf("K'", "MAXIMA", "WHIP", "LIN", "KYO", "IORI", "BENIMARU", "GORO DAIMON", "TERRY", "RYO", "ROBERT", "YURI", "TAKUMA", "ATHENA", "SIE KENSOU", "BAO", "KIM", "CHOI", "CHANG", "MAY LEE", "LEONA", "RALF", "CLARK", "HEIDERN", "MAI", "BLUE MARY", "HINAKO", "LI XIANGFEI", "KULA", "ANGEL", "FOXY", "K9999", "VANESSA", "RAMON", "SETH", "IGNIZ", "ZERO")
+    private var r2002 = listOf("KYO", "KUSANAGI", "BENIMARU", "GORO DAIMON", "TERRY", "RYO", "ROBERT", "TAKUMA", "LEONA", "RALF", "CLARK", "ATHENA", "SIE KENSOU", "CHIN", "KIM", "JHUN", "CHANG", "MAI", "YURI", "MAY LEE", "KING", "IORI", "MATURE", "VICE", "YASHIRO", "SHERMIE", "CHRIS", "BILLY", "YAMAZAKI", "BLUE MARY", "K'", "MAXIMA", "WHIP", "K9999", "ANGEL", "KULA", "RUGAL", "GOENITZ", "SHINGO", "GEESE", "O. IORI", "OROCHI", "O. YASHIRO", "O. SHERMIE", "O. CHRIS")
+    private var r2002third = (r2002 + listOf("BAO", "O. LEONA", "IGNIZ", "ZERO", "KRIZALID")).distinct()
+    private var r2003 = listOf("ASH", "DUO LON", "SHEN WOO", "ADELHEID", "MUKAI", "KYO", "IORI", "TERRY", "RYO", "MAI", "K9999", "KULA", "CHIZURU")
+    private var r2004 = listOf("KUSANAGI", "KYO", "IORI", "K9999", "KULA", "ANGEL", "MAI", "TERRY", "RYO", "ROBERT", "YURI", "ATHENA", "SIE KENSOU", "BAO", "KIM", "CHOI", "CHANG", "BENIMARU", "GORO DAIMON", "LEONA", "RALF", "CLARK", "WHIP", "VANESSA", "RAMON", "SETH", "CHRIS", "SHERMIE", "YASHIRO", "O. CHRIS", "O. SHERMIE", "O. YASHIRO", "O. IORI", "O. LEONA", "BLUE MARY", "YAMAZAKI", "BILLY", "RUGAL", "OMEGA RUGAL", "GEESE", "KRAUSER", "MR. BIG", "MAXIMA", "TAKUMA", "HINAKO", "JHUN")
+    private var r2005 = (listOf("KYO", "IORI", "K9999", "KULA", "KUSANAGI", "O. IORI", "O. LEONA", "OMEGA RUGAL", "OROCHI", "IGNIZ", "ZERO", "KRIZALID") + r2004).distinct()
+    private var rXI = listOf("ASH", "OSWALD", "ELISABETH", "SHEN WOO", "DUO LON", "ADELHEID", "MUKAI", "MAGAKI", "SHINGO", "TIZOC", "B. JENET", "KYO", "IORI", "TERRY", "RYO", "K9999", "KULA", "GEESE", "MR. BIG")
+    private var rROD = listOf("BILLY", "JIMMY", "LYNN", "RADEL", "ANNIE", "CASSANDRA", "ONI", "PEPE", "PUPA", "SONIA", "ELIAS", "MR. JONES", "ABUBO", "JOHANN")
+    private var rSF = listOf("RYU", "KEN", "AKUMA", "CHUN-LI", "GUILE", "SAGAT", "M. BISON", "CAMMY", "ZANGIEF", "DHALSIM", "VEGA", "BLANKA")
+    private var rDD = listOf("BILLY", "JIMMY", "ABOBO", "BURNOV", "MARIAN", "SHU")
+    private var rS3 = listOf("KAG", "FAL", "KON", "RED", "BYA", "OKU")
+    private var rTK = listOf("HEIHACHI", "PAUL", "LAW", "KING", "HWOARANG", "NINA", "EDDY", "BRYAN")
 
     // Power buttons (ABC) are on by default only on the power-up games.
-    val games = listOf(
+    var games = listOf(
         GameSpec("97", "'97", listOf("DM", "SDM", null), true, r97),
         GameSpec("98", "'98", listOf("DM", "SDM", null), true, r98),
         GameSpec("99", "'99", listOf("DM", "SDM", null), true, r99),
@@ -603,12 +603,12 @@ object MoveCatalog {
     private fun t(a: String, b: String, c: String) = Triple(a, b, c)
 
     // Command patterns for characters whose exact input could not be confirmed (DM, SDM, HSDM).
-    private val projectile = t("$QCF $QCF+A", "$QCF $QCF+AC", "$QCB $QCB+BD")
-    private val fireHcf = t("$QCB $HCF+A", "$QCB $HCF+AC", "$QCF $QCF+BD")
-    private val crossHcb = t("$QCF $HCB+A", "$QCF $HCB+AC", "$QCB $QCB+BD")
-    private val backQcb = t("$QCB $QCB+A", "$QCB $QCB+AC", "$QCF $QCF+BD")
-    private val grappler = t("$HCB $HCB+A", "$HCB $HCB+AC", "$F360+BD")
-    private val kickQcf = t("$QCF $QCF+B", "$QCF $QCF+BD", "$QCB $QCB+AC")
+    private var projectile = t("$QCF $QCF+A", "$QCF $QCF+AC", "$QCB $QCB+BD")
+    private var fireHcf = t("$QCB $HCF+A", "$QCB $HCF+AC", "$QCF $QCF+BD")
+    private var crossHcb = t("$QCF $HCB+A", "$QCF $HCB+AC", "$QCB $QCB+BD")
+    private var backQcb = t("$QCB $QCB+A", "$QCB $QCB+AC", "$QCF $QCF+BD")
+    private var grappler = t("$HCB $HCB+A", "$HCB $HCB+AC", "$F360+BD")
+    private var kickQcf = t("$QCF $QCF+B", "$QCF $QCF+BD", "$QCB $QCB+AC")
 
     // Sequences below the "Verified" mark come from the KOF 2002 move lists (GameFAQs / your list); the rest use the command patterns above.
     private val kofMoves: Map<String, Triple<String, String, String>> = mapOf(
@@ -646,7 +646,7 @@ object MoveCatalog {
     )
 
     // Street Fighter: A/B = weak punch/kick, C = strong punch. "TOKEN*N" holds a token for N steps (charge moves).
-    private val sfMoves = mapOf(
+    private var sfMoves = mapOf(
         "RYU" to t("$QCF+C", "$DPM+C", "$QCF $QCF+C"),
         "KEN" to t("$QCF+C", "$DPM+C", "$QCF $QCF+C"),
         "AKUMA" to t("$QCF+C", "$QCB+B", "A A R B C"),
@@ -662,7 +662,7 @@ object MoveCatalog {
     )
 
     // Tekken: A = LP (1), B = RP (2), C = LK (3), D = RK (4). N = neutral frame, X+Y = pressed together.
-    private val tekkenMoves = mapOf(
+    private var tekkenMoves = mapOf(
         "HEIHACHI" to t("R N D DF+B", "R D DF+A", "AD"),
         "PAUL" to t("$QCF+B", "R N D DF+B", "AB"),
         "LAW" to t("$QCF+C", "R N D DF+B", "BC"),
@@ -676,8 +676,8 @@ object MoveCatalog {
     fun getGame(id: String): GameSpec? = games.firstOrNull { it.id == id }
 
     fun getDefaultMoves(gameId: String, fighter: String): List<String> {
-        val spec = getGame(gameId) ?: return listOf("", "", "")
-        val mv = when (gameId) {
+        var spec = getGame(gameId) ?: return listOf("", "", "")
+        var mv = when (gameId) {
             "SF" -> sfMoves[fighter] ?: t("$QCF+C", "$DPM+C", "$QCF $QCF+C")
             "TK" -> tekkenMoves[fighter] ?: t("A", "B", "AB")
             "DD" -> t("$QCF+B", "$QCB+B", "$QCF $QCF+C")
@@ -700,8 +700,8 @@ object MoveCatalog {
  * release(): cancels everything and sends a clean neutral frame (0, 8, 0, 0).
  */
 class MacroEngine(private val onFrame: (Int, Int, Int, Int) -> Unit, private val onState: (Boolean) -> Unit) {
-    private val macroHandler = Handler(Looper.getMainLooper())
-    private val tasks = mutableListOf<Runnable>()
+    private var macroHandler = Handler(Looper.getMainLooper())
+    private var tasks = mutableListOf<Runnable>()
     var stepMs = 22L
     var isRunning = false; private set
 
@@ -711,7 +711,7 @@ class MacroEngine(private val onFrame: (Int, Int, Int, Int) -> Unit, private val
     fun play(seq: String, flip: Boolean) = start(seq, flip, stepMs * 6)
 
     private fun start(seq: String, flip: Boolean, autoReleaseMs: Long) {
-        val steps = compile(seq, flip)
+        var steps = compile(seq, flip)
         if (steps.isEmpty()) return
         release()
         isRunning = true; onState(true)
@@ -719,13 +719,13 @@ class MacroEngine(private val onFrame: (Int, Int, Int, Int) -> Unit, private val
         for ((i, s) in steps.withIndex()) {
             if (i == 0) onFrame(s.first, s.second, 0, 0)
             else {
-                val r = Runnable { onFrame(s.first, s.second, 0, 0) }
+                var r = Runnable { onFrame(s.first, s.second, 0, 0) }
                 tasks.add(r); macroHandler.postDelayed(r, at)
             }
             at += stepMs
         }
         if (autoReleaseMs > 0L) {
-            val end = Runnable { release() }
+            var end = Runnable { release() }
             tasks.add(end); macroHandler.postDelayed(end, at - stepMs + autoReleaseMs)
         }
     }
@@ -740,22 +740,22 @@ class MacroEngine(private val onFrame: (Int, Int, Int, Int) -> Unit, private val
     private fun cancelTasks() { tasks.forEach { macroHandler.removeCallbacks(it) }; tasks.clear() }
 
     private fun compile(seq: String, flip: Boolean): List<Pair<Int, Int>> {
-        val raw = seq.trim().uppercase().replace(",", " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
-        val out = mutableListOf<Pair<Int, Int>>()
+        var raw = seq.trim().uppercase().replace(",", " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
+        var out = mutableListOf<Pair<Int, Int>>()
         for (i in raw.indices) {
-            val tk = raw[i]
-            val base = tk.substringBefore('*')
-            val cnt = if (tk.contains('*')) (tk.substringAfter('*').toIntOrNull() ?: 1).coerceIn(1, 80) else 1
+            var tk = raw[i]
+            var base = tk.substringBefore('*')
+            var cnt = if (tk.contains('*')) (tk.substringAfter('*').toIntOrNull() ?: 1).coerceIn(1, 80) else 1
             if (base == "WAIT" || base == "N") { repeat(cnt) { out.add(Pair(0, 8)) }; continue }
             var hat = 8; var btn = 0
             for ((pi, p) in base.split("+").withIndex()) {
                 // After a "+", a bare D is the D button (e.g. R+D); a lone "D!" is also the D button.
-                val h = if (pi > 0 && p == "D") -1 else parseHat(p, flip)
+                var h = if (pi > 0 && p == "D") -1 else parseHat(p, flip)
                 if (h != -1) hat = h else btn = btn or parseBtns(p)
             }
             for (r in 0 until cnt) {
                 out.add(Pair(btn, hat))
-                val isLast = i == raw.lastIndex && r == cnt - 1
+                var isLast = i == raw.lastIndex && r == cnt - 1
                 // A release frame is only needed between two button presses; never after the final state.
                 if (btn != 0 && hat == 8 && !isLast) out.add(Pair(0, 8))
             }
@@ -764,7 +764,7 @@ class MacroEngine(private val onFrame: (Int, Int, Int, Int) -> Unit, private val
     }
 
     private fun parseHat(tk: String, flip: Boolean): Int {
-        val t = if (!flip) tk else when (tk) {
+        var t = if (!flip) tk else when (tk) {
             "L" -> "R"; "R" -> "L"; "DF", "DR" -> "DB"; "DB", "DL" -> "DF"; "UF", "UR" -> "UB"; "UB", "UL" -> "UF"; else -> tk
         }
         return when (t) {
@@ -849,7 +849,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     var listener: Listener? = null
-    val macroHandler = Handler(Looper.getMainLooper())
+    var macroHandler = Handler(Looper.getMainLooper())
     var mode = ControllerMode.ARCADE
         set(v) { field = v; btnPtrs.clear(); stickPid = -1; sx = 0f; sy = 0f; lastSector = 8; loadLayout(); updatePods(); invalidate() }
     var standardLeftType = StandardLeftType.DPAD
@@ -900,11 +900,11 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         set(v) { field = v; invalidate() }
 
     private var sL = 0f; private var sT = 0f; private var sR = 0f; private var sB = 0f
-    private val prefs = context.getSharedPreferences(BluetoothHidService.PREFS_NAME, Context.MODE_PRIVATE)
-    private val controls = linkedMapOf<String, ControlConfig>()
+    private var prefs = context.getSharedPreferences(BluetoothHidService.PREFS_NAME, Context.MODE_PRIVATE)
+    private var controls = linkedMapOf<String, ControlConfig>()
     private var snap: Map<String, ControlConfig> = emptyMap()
     private var selId: String? = null
-    private val btnPtrs = mutableMapOf<Int, String>()
+    private var btnPtrs = mutableMapOf<Int, String>()
     private var stickPid = -1; private var sx = 0f; private var sy = 0f; private var lastSector = 8
     private var dragPid = -1; private var dragOx = 0f; private var dragOy = 0f
     private var lastB = 0; private var lastH = 8; private var lastX = 0; private var lastY = 0
@@ -919,10 +919,10 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     private var turboPhase = true
     private var turboRunning = false
     private var springActive = false
-    private val pressScale = HashMap<String, Float>()
-    private val pressVel = HashMap<String, Float>()
-    private val dirRecheck = Runnable { emit() }
-    private val turboTick = object : Runnable {
+    private var pressScale = HashMap<String, Float>()
+    private var pressVel = HashMap<String, Float>()
+    private var dirRecheck = Runnable { emit() }
+    private var turboTick = object : Runnable {
         override fun run() {
             if (turboA && aHeld()) {
                 turboPhase = !turboPhase; emit()
@@ -930,20 +930,20 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
             } else { turboRunning = false; turboPhase = true }
         }
     }
-    private val ticker = object : Runnable {
+    private var ticker = object : Runnable {
         override fun run() {
             if (btState != BluetoothHidService.ConnState.DISCONNECTED) { pulse = (pulse + 0.05f) % 1f; invalidate() }
             macroHandler.postDelayed(this, 45L)
         }
     }
 
-    private val podBt = RectF(); private val podTeam = RectF(); private val podSet = RectF()
-    private val podPtrs = mutableMapOf<Int, String>()
-    private val pFill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val pStrk = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val pTxt = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
-    private val pDash = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f) }
-    private val path = Path(); private val rf = RectF()
+    private var podBt = RectF(); private var podTeam = RectF(); private var podSet = RectF()
+    private var podPtrs = mutableMapOf<Int, String>()
+    private var pFill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var pStrk = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private var pTxt = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Typeface.DEFAULT_BOLD }
+    private var pDash = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f) }
+    private var path = Path(); private var rf = RectF()
 
     init { isFocusable = true; keepScreenOn = true; loadLayout(); macroHandler.post(ticker) }
     override fun onDetachedFromWindow() { macroHandler.removeCallbacks(ticker); macroHandler.removeCallbacks(dirRecheck); macroHandler.removeCallbacks(turboTick); super.onDetachedFromWindow() }
@@ -952,24 +952,24 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     fun getSelectedControl() = selId?.let { controls[it] }
     fun updateSelectedScale(sc: Float) { selId?.let { controls[it]?.let { c -> c.scale = sc.coerceIn(.5f, 1.8f); invalidate() } } }
     fun updateSelectedAlpha(al: Float) { selId?.let { controls[it]?.let { c -> c.alpha = al.coerceIn(.2f, 1f); invalidate() } } }
-    fun toggleSelectedVisibility(): Boolean { val c = selId?.let { controls[it] } ?: return true; c.visible = !c.visible; invalidate(); return c.visible }
+    fun toggleSelectedVisibility(): Boolean { var c = selId?.let { controls[it] } ?: return true; c.visible = !c.visible; invalidate(); return c.visible }
     fun cancelEditChanges() { controls.clear(); snap.forEach { (k, v) -> controls[k] = v.copy() }; editMode = false }
 
     fun resetCurrentLayoutDefaults() {
-        val px = prefix(); val ed = prefs.edit()
+        var px = prefix(); var ed = prefs.edit()
         defaults(mode).keys.forEach { ed.remove("$px${it}_cx").remove("$px${it}_cy").remove("$px${it}_sc").remove("$px${it}_al").remove("$px${it}_vis") }
         ed.apply(); loadLayout(); selId?.let { controls[it]?.let { c -> listener?.onEditSelectionChanged(c) } }; invalidate()
     }
 
     fun saveEditChanges() {
-        val px = prefix(); val ed = prefs.edit()
+        var px = prefix(); var ed = prefs.edit()
         controls.forEach { (id, c) -> ed.putFloat("$px${id}_cx", c.cx).putFloat("$px${id}_cy", c.cy).putFloat("$px${id}_sc", c.scale).putFloat("$px${id}_al", c.alpha).putBoolean("$px${id}_vis", c.visible) }
         ed.apply(); editMode = false
     }
 
     private fun prefix() = if (mode == ControllerMode.ARCADE) "ly_arc_" else "ly_std_"
     private fun loadLayout() {
-        controls.clear(); val px = prefix()
+        controls.clear(); var px = prefix()
         defaults(mode).forEach { (id, d) ->
             controls[id] = ControlConfig(id, prefs.getFloat("$px${id}_cx", d.cx), prefs.getFloat("$px${id}_cy", d.cy),
                 prefs.getFloat("$px${id}_sc", d.scale), prefs.getFloat("$px${id}_al", d.alpha), prefs.getBoolean("$px${id}_vis", d.visible), d.rDp, d.isStick, d.isPill)
@@ -1018,25 +1018,25 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh); updatePods(); rebuildThemePaints()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && w > 0 && h > 0) {
-            val e = dp(52f).roundToInt()
+            var e = dp(52f).roundToInt()
             systemGestureExclusionRects = listOf(Rect(0, 0, e, h), Rect(w - e, 0, w, h))
         }
     }
 
     private fun updatePods() {
-        val w = width.toFloat(); if (w <= 0f) return
-        val r = dp(20f); val cy = sT + dp(14f) + r; val ls = sL + dp(16f); val re = w - sR - dp(16f)
+        var w = width.toFloat(); if (w <= 0f) return
+        var r = dp(20f); var cy = sT + dp(14f) + r; var ls = sL + dp(16f); var re = w - sR - dp(16f)
         podBt.set(ls, cy - r, ls + dp(46f), cy + r)
         podSet.set(re - 2 * r, cy - r, re, cy + r)
         if (mode == ControllerMode.ARCADE && selectedEdition.isNotEmpty() && activeFighterCode.isNotEmpty()) {
-            val g = dp(10f); val rightEdge = podSet.left - g
-            pTxt.textSize = dp(13f); val pw = (pTxt.measureText(activeFighterCode) + dp(44f)).coerceIn(dp(78f), dp(176f))
+            var g = dp(10f); var rightEdge = podSet.left - g
+            pTxt.textSize = dp(13f); var pw = (pTxt.measureText(activeFighterCode) + dp(44f)).coerceIn(dp(78f), dp(176f))
             podTeam.set(rightEdge - pw, cy - r, rightEdge, cy + r)
         } else podTeam.setEmpty()
     }
 
     override fun onDraw(canvas: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat(); if (w <= 0f || h <= 0f) return
+        var w = width.toFloat(); var h = height.toFloat(); if (w <= 0f || h <= 0f) return
         springActive = false
         drawBg(canvas, w, h)
         if (editMode && gridEnabled) drawGrid(canvas, w, h)
@@ -1067,7 +1067,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     fun rebuildThemePaints() {
         pFill.shader = null; pStrk.shader = null; pTxt.shader = null
         pFill.color = Color.TRANSPARENT; pStrk.color = Color.TRANSPARENT; pTxt.color = Color.TRANSPARENT
-        val w = width.toFloat(); val h = height.toFloat()
+        var w = width.toFloat(); var h = height.toFloat()
         if (w <= 0f || h <= 0f) { bgShader = null; glowShaderA = null; glowShaderB = null; bgW = 0f; bgH = 0f; return }
         bgShader = LinearGradient(0f, 0f, w * .18f, h, theme.bg1, theme.bg2, Shader.TileMode.CLAMP)
         glowShaderA = RadialGradient(w * .12f, h * .98f, max(w, h) * .62f, theme.glowA, theme.glowA and 0x00FFFFFF, Shader.TileMode.CLAMP)
@@ -1081,7 +1081,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         pFill.shader = bgShader; c.drawRect(0f, 0f, w, h, pFill)
         pFill.shader = glowShaderA; c.drawRect(0f, 0f, w, h, pFill)
         pFill.shader = glowShaderB; c.drawRect(0f, 0f, w, h, pFill); pFill.shader = null
-        pFill.color = alp(theme.acc, 20); val step = dp(24f); var y = step * .5f
+        pFill.color = alp(theme.acc, 20); var step = dp(24f); var y = step * .5f
         while (y < h) { var x = step * .5f; while (x < w) { c.drawCircle(x, y, dp(.9f), pFill); x += step }; y += step }
     }
 
@@ -1095,10 +1095,10 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     private fun useDpadNow() = mode == ControllerMode.STANDARD && standardLeftType == StandardLeftType.DPAD
 
     private fun drawCtrl(c: Canvas, cfg: ControlConfig, w: Float, h: Float) {
-        val cx = cfg.cx * w; val cy = cfg.cy * h; val r = dp(cfg.rDp) * cfg.scale
-        val pr = !editMode && (btnPtrs.containsValue(cfg.id) || (cfg.id == "FF" && fastForwardOn))
-        val a = (255 * (if (!cfg.visible) .25f else cfg.alpha) * (if (oledDim) OLED_K else 1f)).roundToInt()
-        val ps = stepSpring(cfg.id, if (pr && cfg.id != "FF") PRESS_SCALE else 1f)
+        var cx = cfg.cx * w; var cy = cfg.cy * h; var r = dp(cfg.rDp) * cfg.scale
+        var pr = !editMode && (btnPtrs.containsValue(cfg.id) || (cfg.id == "FF" && fastForwardOn))
+        var a = (255 * (if (!cfg.visible) .25f else cfg.alpha) * (if (oledDim) OLED_K else 1f)).roundToInt()
+        var ps = stepSpring(cfg.id, if (pr && cfg.id != "FF") PRESS_SCALE else 1f)
         c.save(); c.translate(cx, cy); if (ps != 1f) c.scale(ps, ps)
         when {
             cfg.isStick && useDpadNow() -> drawCrossDpad(c, r, a)
@@ -1123,7 +1123,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         c.drawCircle(0f, 0f, r, pFill); pFill.shader = null
         pStrk.color = alp(if (macroLocked) 0xFFFFB300.toInt() else theme.acc, a); pStrk.strokeWidth = dp(2.2f); c.drawCircle(0f, 0f, r, pStrk)
         pStrk.color = alp(0x38FFFFFF, a); pStrk.strokeWidth = dp(1f); c.drawCircle(0f, 0f, r * .62f, pStrk)
-        val kx = sx * r * .52f; val ky = sy * r * .52f; val kr = r * .42f
+        var kx = sx * r * .52f; var ky = sy * r * .52f; var kr = r * .42f
         pFill.color = alp(0x99000000.toInt(), a); c.drawCircle(kx, ky + dp(3f), kr, pFill)
         pFill.shader = RadialGradient(kx - kr * .25f, ky - kr * .25f, kr * 1.25f, alp(0xFF3E4B64.toInt(), a), alp(0xFF0E131E.toInt(), a), Shader.TileMode.CLAMP)
         c.drawCircle(kx, ky, kr, pFill); pFill.shader = null
@@ -1131,7 +1131,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun drawCrossDpad(c: Canvas, r: Float, a: Int) {
-        val arm = r * .92f; val th = r * .32f; val rad = dp(8f)
+        var arm = r * .92f; var th = r * .32f; var rad = dp(8f)
         path.reset(); path.moveTo(-th, -arm + rad); path.quadTo(-th, -arm, -th + rad, -arm)
         path.lineTo(th - rad, -arm); path.quadTo(th, -arm, th, -arm + rad); path.lineTo(th, -th)
         path.lineTo(arm - rad, -th); path.quadTo(arm, -th, arm, -th + rad)
@@ -1146,11 +1146,11 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         c.drawPath(path, pFill); pFill.shader = null
         pStrk.color = alp(theme.stroke, a); pStrk.strokeWidth = dp(2f); c.drawPath(path, pStrk)
 
-        val h = if (stickPid != -1) hatFromStick() else 8
-        val upLit = h == 0 || h == 1 || h == 7
-        val rtLit = h == 1 || h == 2 || h == 3
-        val dnLit = h == 3 || h == 4 || h == 5
-        val ltLit = h == 5 || h == 6 || h == 7
+        var h = if (stickPid != -1) hatFromStick() else 8
+        var upLit = h == 0 || h == 1 || h == 7
+        var rtLit = h == 1 || h == 2 || h == 3
+        var dnLit = h == 3 || h == 4 || h == 5
+        var ltLit = h == 5 || h == 6 || h == 7
         drawDpadArm(c, 0f, -arm * .62f, 0f, -1f, th * .55f, upLit, a)
         drawDpadArm(c, arm * .62f, 0f, 1f, 0f, th * .55f, rtLit, a)
         drawDpadArm(c, 0f, arm * .62f, 0f, 1f, th * .55f, dnLit, a)
@@ -1177,20 +1177,20 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         c.drawCircle(0f, 0f, r * .82f, pFill); pFill.shader = null
         pStrk.color = alp(if (pr) theme.acc else 0xFFD0D8E8.toInt(), a); pStrk.strokeWidth = dp(if (pr) 2.4f else 1.7f); c.drawCircle(0f, 0f, r, pStrk)
         pStrk.color = alp(0x77FFFFFF.toInt(), a); pStrk.strokeWidth = dp(1.1f); c.drawCircle(0f, 0f, r * .78f, pStrk)
-        val fg = alp(if (pr) theme.acc else theme.onDark, a)
+        var fg = alp(if (pr) theme.acc else theme.onDark, a)
         when (kind) {
             0 -> { pTxt.color = fg; pTxt.textSize = r * .40f; c.drawText("COIN", 0f, pTxt.textSize * .36f, pTxt) }
             1 -> {
-                val t = r * .36f; path.reset(); path.moveTo(-t * .42f, -t * .72f); path.lineTo(t * .85f, 0f); path.lineTo(-t * .42f, t * .72f); path.close()
+                var t = r * .36f; path.reset(); path.moveTo(-t * .42f, -t * .72f); path.lineTo(t * .85f, 0f); path.lineTo(-t * .42f, t * .72f); path.close()
                 pFill.color = fg; c.drawPath(path, pFill)
             }
             2 -> {
-                val s = r * .34f; pStrk.color = fg; pStrk.strokeWidth = dp(2.2f); pStrk.strokeCap = Paint.Cap.ROUND; pStrk.strokeJoin = Paint.Join.ROUND
+                var s = r * .34f; pStrk.color = fg; pStrk.strokeWidth = dp(2.2f); pStrk.strokeCap = Paint.Cap.ROUND; pStrk.strokeJoin = Paint.Join.ROUND
                 path.reset(); path.moveTo(s, 0f); path.lineTo(-s, 0f); path.moveTo(-s * .22f, -s * .65f); path.lineTo(-s, 0f); path.lineTo(-s * .22f, s * .65f)
                 c.drawPath(path, pStrk)
             }
             else -> {
-                val t = r * .28f; pFill.color = fg
+                var t = r * .28f; pFill.color = fg
                 path.reset(); path.moveTo(-t * 1.15f, -t * .75f); path.lineTo(-t * .05f, 0f); path.lineTo(-t * 1.15f, t * .75f); path.close()
                 path.moveTo(t * .05f, -t * .75f); path.lineTo(t * 1.15f, 0f); path.lineTo(t * .05f, t * .75f); path.close()
                 c.drawPath(path, pFill)
@@ -1211,7 +1211,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun drawRecessedPill(c: Canvas, cfg: ControlConfig, r: Float, a: Int, pr: Boolean) {
-        val hw = r * 1.45f; val hh = r * .72f
+        var hw = r * 1.45f; var hh = r * .72f
         if (pr) { rf.set(-hw - dp(5f), -hh - dp(5f), hw + dp(5f), hh + dp(5f)); pFill.color = dm(theme.accSoft); c.drawRoundRect(rf, hh + dp(5f), hh + dp(5f), pFill) }
         rf.set(-hw - dp(2f), -hh + dp(2f), hw + dp(2f), hh + dp(3f)); pFill.color = alp(0xAA030509.toInt(), a); c.drawRoundRect(rf, hh, hh, pFill)
         rf.set(-hw, -hh, hw, hh)
@@ -1220,27 +1220,27 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         pStrk.color = alp(if (pr) theme.acc else if (cfg.id.startsWith("SP") || cfg.id == "FLIP") theme.accent else theme.stroke, a); pStrk.strokeWidth = dp(if (pr) 2.6f else 1.7f); c.drawRoundRect(rf, hh, hh, pStrk)
         rf.set(-hw + dp(3f), -hh + dp(3f), hw - dp(3f), hh - dp(3f)); pStrk.color = alp(0x33FFFFFF, a); pStrk.strokeWidth = dp(1f); c.drawRoundRect(rf, hh - dp(3f), hh - dp(3f), pStrk)
         if (cfg.id == "FLIP") { drawFlipContent(c, hh, a, pr); return }
-        val lbl = when (cfg.id) { "SP1" -> superLabels.getOrNull(0) ?: "SP1"; "SP2" -> superLabels.getOrNull(1) ?: "SP2"; "SP3" -> superLabels.getOrNull(2) ?: "SP3"; else -> cfg.id }
+        var lbl = when (cfg.id) { "SP1" -> superLabels.getOrNull(0) ?: "SP1"; "SP2" -> superLabels.getOrNull(1) ?: "SP2"; "SP3" -> superLabels.getOrNull(2) ?: "SP3"; else -> cfg.id }
         pTxt.color = alp(if (pr) theme.acc else theme.txt, a); pTxt.textSize = if (lbl.length >= 4) hh * .60f else hh * .70f
         c.drawText(lbl, 0f, pTxt.textSize * .36f, pTxt)
     }
 
     /** 1P + vector right arrow, or vector left arrow + 2P. */
     private fun drawFlipContent(c: Canvas, hh: Float, a: Int, pr: Boolean) {
-        val col = alp(if (pr) theme.acc else theme.txt, a)
-        val t = if (facingLeft) "2P" else "1P"
+        var col = alp(if (pr) theme.acc else theme.txt, a)
+        var t = if (facingLeft) "2P" else "1P"
         pTxt.color = col; pTxt.textSize = hh * .74f
-        val tw = pTxt.measureText(t); val al = hh * 1.0f; val gap = hh * .32f; val total = tw + gap + al
-        val x0 = -total / 2f; val ty = pTxt.textSize * .36f
-        val ay = 0f; val hs = hh * .30f
+        var tw = pTxt.measureText(t); var al = hh * 1.0f; var gap = hh * .32f; var total = tw + gap + al
+        var x0 = -total / 2f; var ty = pTxt.textSize * .36f
+        var ay = 0f; var hs = hh * .30f
         pStrk.color = col; pStrk.strokeWidth = dp(2.1f); pStrk.strokeCap = Paint.Cap.ROUND; pStrk.strokeJoin = Paint.Join.ROUND
         path.reset()
         if (!facingLeft) {
             c.drawText(t, x0 + tw / 2f, ty, pTxt)
-            val s = x0 + tw + gap; val e = s + al
+            var s = x0 + tw + gap; var e = s + al
             path.moveTo(s, ay); path.lineTo(e, ay); path.moveTo(e - hs, ay - hs); path.lineTo(e, ay); path.lineTo(e - hs, ay + hs)
         } else {
-            val s = x0; val e = s + al
+            var s = x0; var e = s + al
             path.moveTo(e, ay); path.lineTo(s, ay); path.moveTo(s + hs, ay - hs); path.lineTo(s, ay); path.lineTo(s + hs, ay + hs)
             c.drawText(t, x0 + al + gap + tw / 2f, ty, pTxt)
         }
@@ -1248,32 +1248,32 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun drawSelFrame(c: Canvas, cx: Float, cy: Float, r: Float, pill: Boolean) {
-        val pad = dp(8f); val hw = (if (pill) r * 1.45f else r) + pad; val hh = (if (pill) r * .72f else r) + pad
+        var pad = dp(8f); var hw = (if (pill) r * 1.45f else r) + pad; var hh = (if (pill) r * .72f else r) + pad
         rf.set(cx - hw, cy - hh, cx + hw, cy + hh); pStrk.color = theme.acc; pStrk.strokeWidth = dp(2f); c.drawRoundRect(rf, dp(10f), dp(10f), pStrk)
-        val d = dp(5f); pFill.color = theme.acc
+        var d = dp(5f); pFill.color = theme.acc
         for ((ax, ay, dx, dy) in listOf(listOf(cx, rf.top - dp(4f), 0f, -d), listOf(cx, rf.bottom + dp(4f), 0f, d), listOf(rf.left - dp(4f), cy, -d, 0f), listOf(rf.right + dp(4f), cy, d, 0f))) {
             path.reset()
-            if (dx == 0f) { val s = abs(dy); path.moveTo(ax, ay + dy); path.lineTo(ax - s * .7f, ay); path.lineTo(ax + s * .7f, ay) }
-            else { val s = abs(dx); path.moveTo(ax + dx, ay); path.lineTo(ax, ay - s * .7f); path.lineTo(ax, ay + s * .7f) }
+            if (dx == 0f) { var s = abs(dy); path.moveTo(ax, ay + dy); path.lineTo(ax - s * .7f, ay); path.lineTo(ax + s * .7f, ay) }
+            else { var s = abs(dx); path.moveTo(ax + dx, ay); path.lineTo(ax, ay - s * .7f); path.lineTo(ax, ay + s * .7f) }
             path.close(); c.drawPath(path, pFill)
         }
     }
 
     private fun drawPods(c: Canvas) {
-        val conn = btState == BluetoothHidService.ConnState.CONNECTED; val ing = btState == BluetoothHidService.ConnState.CONNECTING
-        val col = dm(if (conn) 0xFF00E676.toInt() else if (ing) 0xFFFFB300.toInt() else 0xFFFF3B30.toInt())
+        var conn = btState == BluetoothHidService.ConnState.CONNECTED; var ing = btState == BluetoothHidService.ConnState.CONNECTING
+        var col = dm(if (conn) 0xFF00E676.toInt() else if (ing) 0xFFFFB300.toInt() else 0xFFFF3B30.toInt())
         if (ing) {
-            val g = (.5f + .5f * sin(pulse * 2.0 * Math.PI)).toFloat(); val ex = dp(3f) + dp(7f) * g
+            var g = (.5f + .5f * sin(pulse * 2.0 * Math.PI)).toFloat(); var ex = dp(3f) + dp(7f) * g
             pFill.color = alp(col, (35 + 85 * g).roundToInt()); rf.set(podBt.left - ex, podBt.top - ex, podBt.right + ex, podBt.bottom + ex)
             c.drawRoundRect(rf, podBt.height() * .7f, podBt.height() * .7f, pFill)
         }
         if (conn || ing) { pStrk.color = alp(col, ((1f - pulse) * 150).roundToInt()); pStrk.strokeWidth = dp(2f); c.drawRoundRect(RectF(podBt.left - dp(4f) * pulse, podBt.top - dp(4f) * pulse, podBt.right + dp(4f) * pulse, podBt.bottom + dp(4f) * pulse), podBt.height() * .6f, podBt.height() * .6f, pStrk) }
         drawPodBg(c, podBt, alp(col, 190))
-        val bx = podBt.centerX(); val by = podBt.centerY(); val s = podBt.height() * .24f
+        var bx = podBt.centerX(); var by = podBt.centerY(); var s = podBt.height() * .24f
         pStrk.color = col; pStrk.strokeWidth = dp(1.9f); pStrk.strokeCap = Paint.Cap.ROUND; pStrk.strokeJoin = Paint.Join.ROUND
         path.reset(); path.moveTo(bx, by - s); path.lineTo(bx, by + s); path.lineTo(bx + s * .55f, by + s * .42f); path.lineTo(bx - s * .5f, by - s * .42f)
         path.moveTo(bx, by - s); path.lineTo(bx + s * .55f, by - s * .42f); path.lineTo(bx - s * .5f, by + s * .42f); c.drawPath(path, pStrk)
-        val arcR = s * 1.15f; pStrk.strokeWidth = dp(1.5f)
+        var arcR = s * 1.15f; pStrk.strokeWidth = dp(1.5f)
         c.drawArc(bx - arcR * 1.25f, by - arcR * .75f, bx - arcR * .2f, by + arcR * .75f, 130f, 100f, false, pStrk)
         c.drawArc(bx + arcR * .2f, by - arcR * .75f, bx + arcR * 1.25f, by + arcR * .75f, -50f, 100f, false, pStrk)
         if (!conn && !ing) { pStrk.strokeWidth = dp(2.2f); c.drawLine(bx - s * 1.15f, by + s * .85f, bx + s * 1.15f, by - s * .85f, pStrk) }
@@ -1281,11 +1281,11 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         if (mode == ControllerMode.ARCADE && !podTeam.isEmpty) {
             drawPodBg(c, podTeam, alp(theme.acc, 180))
             pTxt.color = dm(Color.WHITE); pTxt.textSize = dp(13f)
-            val room = podTeam.width() - dp(38f); val nw = pTxt.measureText(activeFighterCode)
+            var room = podTeam.width() - dp(38f); var nw = pTxt.measureText(activeFighterCode)
             if (nw > room) pTxt.textSize = dp(13f) * room / nw
             c.drawText(activeFighterCode, podTeam.left + dp(12f) + room / 2f, podTeam.centerY() + pTxt.textSize * .35f, pTxt)
             // subtle vector swap icon: top arrow right, bottom arrow left
-            val ix = podTeam.right - dp(15f); val iy = podTeam.centerY(); val aw = dp(5.5f); val ah = dp(2.4f)
+            var ix = podTeam.right - dp(15f); var iy = podTeam.centerY(); var aw = dp(5.5f); var ah = dp(2.4f)
             pStrk.color = alp(dm(Color.WHITE), 190); pStrk.strokeWidth = dp(1.6f); pStrk.strokeCap = Paint.Cap.ROUND; pStrk.strokeJoin = Paint.Join.ROUND
             path.reset()
             path.moveTo(ix - aw, iy - dp(2.6f)); path.lineTo(ix + aw, iy - dp(2.6f)); path.moveTo(ix + aw - ah, iy - dp(2.6f) - ah); path.lineTo(ix + aw, iy - dp(2.6f)); path.lineTo(ix + aw - ah, iy - dp(2.6f) + ah)
@@ -1293,20 +1293,20 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
             c.drawPath(path, pStrk)
         }
         drawPodBg(c, podSet, 0x55FFFFFF)
-        val gx = podSet.centerX(); val gy = podSet.centerY(); val go = podSet.width() * .27f
+        var gx = podSet.centerX(); var gy = podSet.centerY(); var go = podSet.width() * .27f
         pStrk.color = dm(Color.WHITE); pStrk.strokeWidth = dp(1.8f); c.drawCircle(gx, gy, go * .35f, pStrk); c.drawCircle(gx, gy, go * .68f, pStrk)
-        for (i in 0 until 8) { val ang = i * (Math.PI / 4.0); c.drawLine(gx + (cos(ang) * go * .72f).toFloat(), gy + (sin(ang) * go * .72f).toFloat(), gx + (cos(ang) * go * 1.12f).toFloat(), gy + (sin(ang) * go * 1.12f).toFloat(), pStrk) }
+        for (i in 0 until 8) { var ang = i * (Math.PI / 4.0); c.drawLine(gx + (cos(ang) * go * .72f).toFloat(), gy + (sin(ang) * go * .72f).toFloat(), gx + (cos(ang) * go * 1.12f).toFloat(), gy + (sin(ang) * go * 1.12f).toFloat(), pStrk) }
     }
 
     private fun drawPodBg(c: Canvas, r: RectF, strk: Int) {
-        val rad = r.height() * .5f; pFill.color = 0xC8121722.toInt(); c.drawRoundRect(r, rad, rad, pFill)
+        var rad = r.height() * .5f; pFill.color = 0xC8121722.toInt(); c.drawRoundRect(r, rad, rad, pFill)
         pStrk.color = dm(strk); pStrk.strokeWidth = dp(1.4f); c.drawRoundRect(r, rad, rad, pStrk)
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        val act = e.actionMasked; val idx = e.actionIndex; val pid = e.getPointerId(idx); val x = e.getX(idx); val y = e.getY(idx)
+        var act = e.actionMasked; var idx = e.actionIndex; var pid = e.getPointerId(idx); var x = e.getX(idx); var y = e.getY(idx)
         if (editMode) {
-            val w = width.toFloat().coerceAtLeast(1f); val h = height.toFloat().coerceAtLeast(1f)
+            var w = width.toFloat().coerceAtLeast(1f); var h = height.toFloat().coerceAtLeast(1f)
             when (act) {
                 MotionEvent.ACTION_DOWN -> hitCtrl(x, y, true)?.let { selId = it.id; dragPid = pid; dragOx = it.cx * w - x; dragOy = it.cy * h - y; listener?.onEditSelectionChanged(it); invalidate() }
                 MotionEvent.ACTION_MOVE -> if (pid == dragPid) selId?.let { controls[it]?.let { c ->
@@ -1320,7 +1320,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         }
         when (act) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                val pod = hitPod(x, y)
+                var pod = hitPod(x, y)
                 if (pod != null) { podPtrs[pid] = pod; listener?.onHapticTap(); listener?.onButtonClick(); return true }
                 hitCtrl(x, y, false)?.let { c ->
                     if (c.isStick) { if (!macroLocked && stickPid == -1) { stickPid = pid; listener?.onHapticTap(); updateStick(c, x, y); emit() } }
@@ -1333,7 +1333,7 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
                 }
             }
             MotionEvent.ACTION_MOVE -> if (stickPid != -1 && !macroLocked) {
-                val si = e.findPointerIndex(stickPid)
+                var si = e.findPointerIndex(stickPid)
                 if (si != -1) controls["JOY"]?.let { updateStick(it, e.getX(si), e.getY(si)); emit(); invalidate() }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_CANCEL -> {
@@ -1370,10 +1370,10 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun hitCtrl(x: Float, y: Float, incHidden: Boolean): ControlConfig? {
-        val w = width.toFloat(); val h = height.toFloat()
+        var w = width.toFloat(); var h = height.toFloat()
         for (c in controls.values.reversed()) {
             if (!isActiveCtrl(c) || (!c.visible && !incHidden)) continue
-            val cx = c.cx * w; val cy = c.cy * h; val r = dp(c.rDp) * c.scale
+            var cx = c.cx * w; var cy = c.cy * h; var r = dp(c.rDp) * c.scale
             if (c.isPill) { if (abs(x - cx) <= r * 1.45f && abs(y - cy) <= r * .72f) return c }
             else if (hypot(x - cx, y - cy) <= r * 1.12f) return c
         }
@@ -1381,10 +1381,10 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun updateStick(st: ControlConfig, tx: Float, ty: Float) {
-        val cx = st.cx * width; val cy = st.cy * height; val maxT = dp(st.rDp) * st.scale * .72f
-        val dx = tx - cx; val dy = ty - cy; val d = hypot(dx, dy)
-        if (d <= 0.001f) { sx = 0f; sy = 0f } else { val cl = min(d, maxT); sx = (dx / d) * (cl / maxT); sy = (dy / d) * (cl / maxT) }
-        val sec = hatFromStick()
+        var cx = st.cx * width; var cy = st.cy * height; var maxT = dp(st.rDp) * st.scale * .72f
+        var dx = tx - cx; var dy = ty - cy; var d = hypot(dx, dy)
+        if (d <= 0.001f) { sx = 0f; sy = 0f } else { var cl = min(d, maxT); sx = (dx / d) * (cl / maxT); sy = (dy / d) * (cl / maxT) }
+        var sec = hatFromStick()
         if (sec != lastSector) { if (sec != 8) listener?.onHapticTap(); lastSector = sec }
     }
 
@@ -1400,8 +1400,8 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun hatFromStick(): Int {
-        val dz = deadzonePct / 100f; if (hypot(sx, sy) < dz) return 8
-        val norm = (Math.toDegrees(atan2(sy.toDouble(), sx.toDouble())) + 90.0 + 360.0) % 360.0
+        var dz = deadzonePct / 100f; if (hypot(sx, sy) < dz) return 8
+        var norm = (Math.toDegrees(atan2(sy.toDouble(), sx.toDouble())) + 90.0 + 360.0) % 360.0
         return ((norm + 22.5) / 45.0).toInt() % 8
     }
 
@@ -1421,9 +1421,9 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         var hat = 8; var ax = 0; var ay = 0
         if (!macroLocked && stickPid != -1) {
             if (mode == ControllerMode.STANDARD && standardLeftType == StandardLeftType.ANALOG) {
-                val dz = deadzonePct / 100f; val sens = sensitivityPct / 100f; val mag = hypot(sx, sy)
+                var dz = deadzonePct / 100f; var sens = sensitivityPct / 100f; var mag = hypot(sx, sy)
                 if (mag >= dz) {
-                    val adj = (((mag - dz) / (1f - dz).coerceAtLeast(.05f)) * sens).coerceIn(0f, 1f)
+                    var adj = (((mag - dz) / (1f - dz).coerceAtLeast(.05f)) * sens).coerceIn(0f, 1f)
                     ax = ((sx / mag) * adj * 127f).roundToInt().coerceIn(-127, 127)
                     ay = ((sy / mag) * adj * 127f).roundToInt().coerceIn(-127, 127)
                 }
@@ -1431,12 +1431,12 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
         }
 
         // 25 ms directional debounce: a direction change is held back until DIR_DEBOUNCE_MS passed since the last accepted one.
-        val dirChanged = hat != lastH || ax != lastX || ay != lastY
+        var dirChanged = hat != lastH || ax != lastX || ay != lastY
         var oh = hat; var ox = ax; var oy = ay
         if (force) { macroHandler.removeCallbacks(dirRecheck); lastDirAt = 0L }
         else if (!dirChanged) macroHandler.removeCallbacks(dirRecheck)
         else {
-            val now = SystemClock.uptimeMillis(); val since = now - lastDirAt
+            var now = SystemClock.uptimeMillis(); var since = now - lastDirAt
             if (lastDirAt != 0L && since < DIR_DEBOUNCE_MS) {
                 oh = lastH; ox = lastX; oy = lastY
                 macroHandler.removeCallbacks(dirRecheck); macroHandler.postDelayed(dirRecheck, DIR_DEBOUNCE_MS - since)
@@ -1482,10 +1482,10 @@ class GamepadCanvasView @JvmOverloads constructor(context: Context, attrs: Attri
     private fun dm(col: Int) = if (oledDim) alp(col, 153) else col
 
     private companion object {
-        const val PRESS_SCALE = .94f
-        const val OLED_K = .6f
-        const val DIR_DEBOUNCE_MS = 25L
-        const val TURBO_HALF_MS = 33L
+        const var PRESS_SCALE = .94f
+        const var OLED_K = .6f
+        const var DIR_DEBOUNCE_MS = 25L
+        const var TURBO_HALF_MS = 33L
     }
 
     private fun alp(col: Int, a: Int) = Color.argb((Color.alpha(col) * a / 255).coerceIn(0, 255), Color.red(col), Color.green(col), Color.blue(col))
@@ -1534,7 +1534,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     private val prefs by lazy { getSharedPreferences(BluetoothHidService.PREFS_NAME, Context.MODE_PRIVATE) }
 
     private var gameId = ""
-    private val team = mutableListOf("", "", "")
+    private var team = mutableListOf("", "", "")
     private var activeSlot = 0
     private var editTeamSlot = 0
     private var vibPct = 60
@@ -1568,25 +1568,25 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     private var settingsCard: FrameLayout? = null
     private var hudView: TextView? = null
 
-    private val discoveredDevices = linkedMapOf<String, BluetoothDevice>()
+    private var discoveredDevices = linkedMapOf<String, BluetoothDevice>()
     private var btModalNearbyCol: LinearLayout? = null
     private var btModalPairedCol: LinearLayout? = null
     private var pendingBondAddr: String? = null
     private var btReceiverRegistered = false
 
-    private val btReceiver = object : BroadcastReceiver() {
+    private var btReceiver = object : BroadcastReceiver() {
         @SuppressLint("MissingPermission")
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 BluetoothDevice.ACTION_FOUND -> {
-                    val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    var dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                     else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) ?: return
                     if (dev == null) return
-                    val bonded = try { dev.bondState == BluetoothDevice.BOND_BONDED } catch (_: SecurityException) { false }
+                    var bonded = try { dev.bondState == BluetoothDevice.BOND_BONDED } catch (_: SecurityException) { false }
                     if (!bonded) { discoveredDevices[dev.address] = dev; refreshBtModalLists() }
                 }
                 BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
-                    val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                    var dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                     else @Suppress("DEPRECATION") intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) ?: return
                     if (dev == null) return
                     if (intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE) == BluetoothDevice.BOND_BONDED && dev.address == pendingBondAddr) {
@@ -1597,7 +1597,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         }
     }
 
-    private val conn = object : ServiceConnection {
+    private var conn = object : ServiceConnection {
         override fun onServiceConnected(n: ComponentName?, s: IBinder?) {
             hid = (s as? BluetoothHidService.LocalBinder)?.getService() ?: return
             bound = true; hid?.initBluetooth()
@@ -1656,17 +1656,17 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     }
 
     private fun checkPermsAndStart() {
-        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        var perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_ADVERTISE, Manifest.permission.ACCESS_FINE_LOCATION)
         } else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-        val need = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        var need = perms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (need.isNotEmpty()) { requestPermissions(need.toTypedArray(), 901); return }
-        val i = Intent(this, BluetoothHidService::class.java); startService(i); bindService(i, conn, Context.BIND_AUTO_CREATE)
+        var i = Intent(this, BluetoothHidService::class.java); startService(i); bindService(i, conn, Context.BIND_AUTO_CREATE)
     }
 
     override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, gr: IntArray) {
         super.onRequestPermissionsResult(rc, p, gr)
-        if (rc == 901) { val i = Intent(this, BluetoothHidService::class.java); startService(i); bindService(i, conn, Context.BIND_AUTO_CREATE) }
+        if (rc == 901) { var i = Intent(this, BluetoothHidService::class.java); startService(i); bindService(i, conn, Context.BIND_AUTO_CREATE) }
     }
 
     // ---------------------------------------------------------------- prefs / auto-save
@@ -1688,12 +1688,12 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         testHud = prefs.getBoolean("test_hud", false)
         macroSafe = prefs.getBoolean("macro_safe", false)
 
-        val spec = MoveCatalog.getGame(prefs.getString("last_game", "") ?: "")
+        var spec = MoveCatalog.getGame(prefs.getString("last_game", "") ?: "")
         gameId = spec?.id ?: ""
         activeSlot = 0
         if (spec != null) {
             for (i in 0..2) {
-                val saved = prefs.getString("last_team_$i", null) ?: prefs.getString("team_${spec.id}_$i", null)
+                var saved = prefs.getString("last_team_$i", null) ?: prefs.getString("team_${spec.id}_$i", null)
                 team[i] = if (saved != null && spec.roster.contains(saved)) saved else spec.roster.getOrElse(i % spec.roster.size) { spec.roster[0] }
             }
             activeSlot = prefs.getInt("last_active_slot", 0).coerceIn(0, 2)
@@ -1704,7 +1704,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     /** Persists the selected game and all 3 team slots so they come back after a restart. */
     private fun saveSelection() {
-        val ed = prefs.edit().putString("last_game", gameId).putInt("last_active_slot", activeSlot)
+        var ed = prefs.edit().putString("last_game", gameId).putInt("last_active_slot", activeSlot)
         for (i in 0..2) {
             ed.putString("last_team_$i", team[i])
             if (gameId.isNotEmpty() && team[i].isNotEmpty()) ed.putString("team_${gameId}_$i", team[i])
@@ -1714,14 +1714,14 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     private fun loadTeamFor(g: GameSpec) {
         for (i in 0..2) {
-            val s = prefs.getString("team_${g.id}_$i", null)
+            var s = prefs.getString("team_${g.id}_$i", null)
             team[i] = if (s != null && g.roster.contains(s)) s else g.roster.getOrElse(i % g.roster.size) { g.roster[0] }
         }
     }
 
     /** ABC follows the game (power-up games only) unless the player forced it ON or OFF from "+ Keys". */
     private fun abcOn(): Boolean {
-        val p = prefs.getInt("abc_${gameId.ifEmpty { "none" }}", -1)
+        var p = prefs.getInt("abc_${gameId.ifEmpty { "none" }}", -1)
         return if (p == -1) MoveCatalog.getGame(gameId)?.hasAbc == true else p == 1
     }
 
@@ -1732,13 +1732,13 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     }
 
     private fun syncFighter() {
-        val spec = MoveCatalog.getGame(gameId)
+        var spec = MoveCatalog.getGame(gameId)
         canvas.selectedEdition = spec?.id ?: ""
         applyKeys()
         if (spec == null) { canvas.activeFighterCode = ""; canvas.superLabels = listOf(null, null, null); return }
-        val f = team[activeSlot]
+        var f = team[activeSlot]
         canvas.activeFighterCode = f
-        canvas.superLabels = (0..2).map { i -> val lbl = spec.supers.getOrNull(i); if (lbl != null && getMacro(gameId, f, i).isNotBlank()) lbl else null }
+        canvas.superLabels = (0..2).map { i -> var lbl = spec.supers.getOrNull(i); if (lbl != null && getMacro(gameId, f, i).isNotBlank()) lbl else null }
     }
 
     private fun getMacro(gid: String, f: String, slot: Int) = prefs.getString("cm_${gid}_${f}_$slot", null) ?: MoveCatalog.getDefaultMoves(gid, f).getOrElse(slot) { "" }
@@ -1747,9 +1747,9 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     /** Single exit point: hat in 0..7 -> analog is zeroed; no hat -> hat = 8 and analog passes through. */
     private fun sendPad(b: Int, h: Int, x: Int, y: Int) {
-        val hat = if (h in 0..7) h else 8
-        val ax = if (hat == 8) x else 0
-        val ay = if (hat == 8) y else 0
+        var hat = if (h in 0..7) h else 8
+        var ax = if (hat == 8) x else 0
+        var ay = if (hat == 8) y else 0
         hid?.sendGamepadReport(b, hat, ax, ay, 0)
     }
 
@@ -1779,7 +1779,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     override fun onTriggerMacro(slotIndex: Int) {
         if (gameId.isEmpty() || team[activeSlot].isEmpty()) return
-        val seq = getMacro(gameId, team[activeSlot], slotIndex)
+        var seq = getMacro(gameId, team[activeSlot], slotIndex)
         if (seq.isNotBlank()) macro.hold(seq, canvas.facingLeft)
     }
 
@@ -1804,9 +1804,9 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     override fun onHapticTap() {
         if (vibPct <= 0) return
-        val v = vibrator ?: return
-        val amp = (1 + (vibPct - 1) * 254 / 99).coerceIn(1, 255)
-        val ms = (8 + (vibPct - 1) * 27 / 99).toLong().coerceIn(8L, 35L)
+        var v = vibrator ?: return
+        var amp = (1 + (vibPct - 1) * 254 / 99).coerceIn(1, 255)
+        var ms = (8 + (vibPct - 1) * 27 / 99).toLong().coerceIn(8L, 35L)
         try { v.vibrate(VibrationEffect.createOneShot(ms, amp)) } catch (_: Exception) {}
     }
 
@@ -1820,7 +1820,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     /** Live slider preview: fires a pulse / click at the new intensity, throttled so dragging stays smooth. */
     private fun livePreview(fromUser: Boolean, action: () -> Unit) {
         if (!fromUser) return
-        val now = SystemClock.uptimeMillis()
+        var now = SystemClock.uptimeMillis()
         if (now - lastLivePulse < 70L) return
         lastLivePulse = now; action()
     }
@@ -1836,7 +1836,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     private fun applyHud() {
         if (testHud) {
             if (hudView == null) {
-                val tv = TextView(this).apply {
+                var tv = TextView(this).apply {
                     setTextColor(0xFF00E676.toInt()); textSize = 11f; typeface = Typeface.MONOSPACE; text = "Test: waiting for input"
                     setPadding(dp(10), dp(5), dp(10), dp(5)); background = bg(0xAA000000.toInt(), 0x5500E676, 10f)
                 }
@@ -1851,8 +1851,8 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     }
 
     private fun updateTesterStatus(name: String, detail: String) {
-        val h = hudView ?: return
-        val st = if (hid?.getConnectionState() == BluetoothHidService.ConnState.CONNECTED) "HID: Connected" else "HID: Local Preview"
+        var h = hudView ?: return
+        var st = if (hid?.getConnectionState() == BluetoothHidService.ConnState.CONNECTED) "HID: Connected" else "HID: Local Preview"
         h.text = "Pressed: $name | $detail | $st"
     }
 
@@ -1860,7 +1860,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     private fun registerBtReceiver() {
         if (btReceiverRegistered) return
-        val f = IntentFilter().apply { addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED) }
+        var f = IntentFilter().apply { addAction(BluetoothDevice.ACTION_FOUND); addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(btReceiver, f, Context.RECEIVER_EXPORTED) else registerReceiver(btReceiver, f)
         btReceiverRegistered = true
     }
@@ -1873,30 +1873,30 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     override fun onOpenBluetoothModal() {
         closeModal(); discoveredDevices.clear(); registerBtReceiver(); hid?.startDiscovery()
-        val bd = backdrop(false); val card = glassCard(460); val col = vcol(); card.addView(col)
+        var bd = backdrop(false); var card = glassCard(460); var col = vcol(); card.addView(col)
         col.addView(grabber()); col.addView(title("Bluetooth TV Connection", 16f))
-        val st = hid?.getConnectionState() ?: BluetoothHidService.ConnState.DISCONNECTED
+        var st = hid?.getConnectionState() ?: BluetoothHidService.ConnState.DISCONNECTED
         col.addView(TextView(this).apply {
             text = when (st) { BluetoothHidService.ConnState.CONNECTED -> "Connected: ${hid?.getConnectedDeviceName() ?: "TV"}"; BluetoothHidService.ConnState.CONNECTING -> "Connecting..."; else -> "Scanning nearby TVs..." }
             setTextColor(if (st == BluetoothHidService.ConnState.CONNECTED) 0xFF00E676.toInt() else 0xFFB0BEC5.toInt()); textSize = 13f; setPadding(0, dp(2), 0, dp(8))
         })
-        val topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        var topRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         topRow.addView(actionBtn("Scan / Refresh", 0xFF7AD7FF.toInt()) { discoveredDevices.clear(); hid?.startDiscovery(); refreshBtModalLists() })
         if (hid?.getLastDeviceAddress() != null) topRow.addView(actionBtn("Reconnect Last", 0xFF00E676.toInt()) { hid?.reconnectLastDevice(); closeModal() })
         if (st == BluetoothHidService.ConnState.CONNECTED) topRow.addView(actionBtn("Disconnect", 0xFFFF3B30.toInt()) { hid?.disconnectCurrent(); closeModal() })
         col.addView(topRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        val sc = ScrollView(this); val inner = vcol(); sc.addView(inner)
+        var sc = ScrollView(this); var inner = vcol(); sc.addView(inner)
         inner.addView(title("Available Devices (Nearby TVs)", 13f))
-        val nearCol = vcol(); btModalNearbyCol = nearCol; inner.addView(nearCol)
+        var nearCol = vcol(); btModalNearbyCol = nearCol; inner.addView(nearCol)
         inner.addView(title("Paired Devices", 13f))
-        val pairCol = vcol(); btModalPairedCol = pairCol; inner.addView(pairCol)
+        var pairCol = vcol(); btModalPairedCol = pairCol; inner.addView(pairCol)
 
         // The list takes only what is left so the bottom button is never squeezed or clipped.
-        val listH = ((resources.displayMetrics.heightPixels * .88f).toInt() - dp(250)).coerceIn(dp(90), dp(190))
+        var listH = ((resources.displayMetrics.heightPixels * .88f).toInt() - dp(250)).coerceIn(dp(90), dp(190))
         col.addView(sc, LinearLayout.LayoutParams(-1, listH))
 
-        val openBtn = actionBtn("Open Bluetooth Settings", 0xFF7AD7FF.toInt()) { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+        var openBtn = actionBtn("Open Bluetooth Settings", 0xFF7AD7FF.toInt()) { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
         openBtn.setPadding(dp(16), dp(14), dp(16), dp(14)); openBtn.minHeight = dp(48)
         col.addView(openBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); bottomMargin = dp(4) })
         showModal(bd, card, false)
@@ -1905,20 +1905,20 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     @SuppressLint("MissingPermission")
     private fun refreshBtModalLists() {
-        val near = btModalNearbyCol ?: return; val pair = btModalPairedCol ?: return
+        var near = btModalNearbyCol ?: return; var pair = btModalPairedCol ?: return
         near.removeAllViews(); pair.removeAllViews()
         if (discoveredDevices.isEmpty()) near.addView(TextView(this).apply { text = "Scanning for nearby Bluetooth TVs..."; setTextColor(0xFF90A4AE.toInt()); textSize = 12f; setPadding(0, dp(4), 0, dp(6)) })
         else for (d in discoveredDevices.values) {
-            val dn = try { d.name ?: "Bluetooth TV" } catch (_: SecurityException) { d.address }
+            var dn = try { d.name ?: "Bluetooth TV" } catch (_: SecurityException) { d.address }
             near.addView(TextView(this).apply {
                 text = "$dn (${d.address}) - Tap to Pair & Connect"; setTextColor(Color.WHITE); textSize = 13f; setPadding(dp(12), dp(9), dp(12), dp(9))
                 background = bg(0x227AD7FF, 0x447AD7FF, 10f); setOnClickListener { pendingBondAddr = d.address; try { d.createBond() } catch (_: SecurityException) {} }
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
-        val paired = hid?.getPairedDevices() ?: emptyList()
+        var paired = hid?.getPairedDevices() ?: emptyList()
         if (paired.isEmpty()) pair.addView(TextView(this).apply { text = "No paired devices yet."; setTextColor(0xFF90A4AE.toInt()); textSize = 12f; setPadding(0, dp(4), 0, dp(6)) })
         else for (d in paired) {
-            val dn = try { d.name ?: d.address } catch (_: SecurityException) { d.address }
+            var dn = try { d.name ?: d.address } catch (_: SecurityException) { d.address }
             pair.addView(TextView(this).apply {
                 text = "$dn (${d.address})"; setTextColor(Color.WHITE); textSize = 13f; setPadding(dp(12), dp(9), dp(12), dp(9))
                 background = bg(0x22FFFFFF, 0x33FFFFFF, 10f); setOnClickListener { hid?.connectToDevice(d); closeModal() }
@@ -1930,14 +1930,14 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     override fun onOpenSettingsModal() {
         closeModal()
-        val bd = backdrop(true); val card = glassCard(660); settingsCard = card
-        val outer = vcol(); card.addView(outer)
+        var bd = backdrop(true); var card = glassCard(660); settingsCard = card
+        var outer = vcol(); card.addView(outer)
 
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val tabBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(3), dp(3), dp(3), dp(3)); background = bg(0x22FFFFFF, 0x33FFFFFF, 16f) }
-        val tabNames = listOf("Game & Team", "Controls", "Feel & Sliders", "Themes")
-        val tabViews = mutableListOf<TextView>()
-        val bodies = listOf(vcol(), vcol(), vcol(), vcol())
+        var header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        var tabBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(3), dp(3), dp(3), dp(3)); background = bg(0x22FFFFFF, 0x33FFFFFF, 16f) }
+        var tabNames = listOf("Game & Team", "Controls", "Feel & Sliders", "Themes")
+        var tabViews = mutableListOf<TextView>()
+        var bodies = listOf(vcol(), vcol(), vcol(), vcol())
 
         fun styleTabs() {
             tabViews.forEachIndexed { j, v ->
@@ -1946,12 +1946,12 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
             }
         }
         fun showTab(i: Int, animate: Boolean) {
-            val prev = settingsTab; settingsTab = i; styleTabs()
+            var prev = settingsTab; settingsTab = i; styleTabs()
             if (!animate || prev == i) {
                 bodies.forEachIndexed { j, v -> v.animate().cancel(); v.visibility = if (j == i) View.VISIBLE else View.GONE; v.alpha = 1f; v.translationX = 0f }
                 return
             }
-            val old = bodies[prev]; val nw = bodies[i]; val dir = if (i > prev) 1 else -1
+            var old = bodies[prev]; var nw = bodies[i]; var dir = if (i > prev) 1 else -1
             old.animate().cancel(); nw.animate().cancel()
             old.animate().alpha(0f).translationX(-dir * dp(18).toFloat()).setDuration(110L).withEndAction {
                 if (bodies[settingsTab] !== old) old.visibility = View.GONE
@@ -1961,23 +1961,23 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
             nw.animate().alpha(1f).translationX(0f).setDuration(200L).setStartDelay(70L).setInterpolator(DecelerateInterpolator()).start()
         }
         tabNames.forEachIndexed { i, n ->
-            val tv = TextView(this).apply { text = n; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setPadding(dp(4), dp(8), dp(4), dp(8)); setOnClickListener { showTab(i, true) } }
+            var tv = TextView(this).apply { text = n; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; setPadding(dp(4), dp(8), dp(4), dp(8)); setOnClickListener { showTab(i, true) } }
             fx(tv, 12); tabViews.add(tv); tabBar.addView(tv, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        val closeBtn = IconView(this, IconView.CLOSE).apply { tint = Color.WHITE; background = pillBg(false, canvas.theme.acc, 18); setOnClickListener { closeModal() } }
+        var closeBtn = IconView(this, IconView.CLOSE).apply { tint = Color.WHITE; background = pillBg(false, canvas.theme.acc, 18); setOnClickListener { closeModal() } }
         fx(closeBtn, 18)
         header.addView(tabBar, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(closeBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { leftMargin = dp(8) })
         outer.addView(header)
 
-        val bodyMax = (resources.displayMetrics.heightPixels - dp(20) - dp(24) - dp(46) - dp(48) - dp(16)).coerceAtLeast(dp(120))
-        val sc = MaxHeightScrollView(this, bodyMax).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
-        val host = FrameLayout(this); sc.addView(host)
+        var bodyMax = (resources.displayMetrics.heightPixels - dp(20) - dp(24) - dp(46) - dp(48) - dp(16)).coerceAtLeast(dp(120))
+        var sc = MaxHeightScrollView(this, bodyMax).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
+        var host = FrameLayout(this); sc.addView(host)
         bodies.forEach { host.addView(it, FrameLayout.LayoutParams(-1, -2)) }
         outer.addView(sc, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         // Permanent footer: slim glass-red Exit App, visible on every tab.
-        val exit = TextView(this).apply {
+        var exit = TextView(this).apply {
             text = "Exit App"; setTextColor(0xFFFF8A80.toInt()); textSize = 12f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
             setPadding(dp(12), dp(8), dp(12), dp(8)); background = glassRed()
             setOnClickListener { macro.stop(); hid?.shutdownAndExit(); finishAffinity() }
@@ -2004,10 +2004,10 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     private fun buildGameTab(t: LinearLayout) {
         t.addView(label("Controller Mode"))
-        val arcSec = vcol(); val stdSec = vcol()
+        var arcSec = vcol(); var stdSec = vcol()
         lateinit var ac: TextView; lateinit var stc: TextView
         fun refMode() {
-            val a = canvas.mode == ControllerMode.ARCADE
+            var a = canvas.mode == ControllerMode.ARCADE
             styleChip(ac, a); styleChip(stc, !a)
             arcSec.visibility = if (a) View.VISIBLE else View.GONE; stdSec.visibility = if (a) View.GONE else View.VISIBLE
         }
@@ -2017,7 +2017,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
         stdSec.addView(label("Left Control Type (Standard Mode)"))
         lateinit var dpC: TextView; lateinit var anC: TextView
-        fun refLeft() { val d = canvas.standardLeftType == StandardLeftType.DPAD; styleChip(dpC, d); styleChip(anC, !d) }
+        fun refLeft() { var d = canvas.standardLeftType == StandardLeftType.DPAD; styleChip(dpC, d); styleChip(anC, !d) }
         dpC = chip("Classic Plus (+) D-Pad") { canvas.standardLeftType = StandardLeftType.DPAD; prefs.edit().putInt("std_left", 0).apply(); refLeft() }
         anC = chip("Analog Joystick") { canvas.standardLeftType = StandardLeftType.ANALOG; prefs.edit().putInt("std_left", 1).apply(); refLeft() }
         stdSec.addView(rowOf(dpC, anC)); refLeft(); t.addView(stdSec)
@@ -2026,25 +2026,25 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     }
 
     private fun buildControlsTab(t: LinearLayout) {
-        val turbo = toggle({ if (canvas.turboA) "Turbo (A): ON" else "Turbo (A): OFF" }, { canvas.turboA }) {
+        var turbo = toggle({ if (canvas.turboA) "Turbo (A): ON" else "Turbo (A): OFF" }, { canvas.turboA }) {
             canvas.turboA = !canvas.turboA; prefs.edit().putBoolean("turbo_a", canvas.turboA).apply()
         }
-        val ff = toggle({ if (canvas.showFastForward) "Fast Forward: ON" else "Fast Forward: OFF" }, { canvas.showFastForward }) {
+        var ff = toggle({ if (canvas.showFastForward) "Fast Forward: ON" else "Fast Forward: OFF" }, { canvas.showFastForward }) {
             canvas.showFastForward = !canvas.showFastForward
             if (!canvas.showFastForward && canvas.fastForwardOn) { canvas.fastForwardOn = false; hid?.sendKeyboardKey(0x00) }
             prefs.edit().putBoolean("show_ff", canvas.showFastForward).apply()
         }
-        val l3 = toggle({ if (canvas.showL3R3) "L3 / R3: ON" else "L3 / R3: OFF" }, { canvas.showL3R3 }) {
+        var l3 = toggle({ if (canvas.showL3R3) "L3 / R3: ON" else "L3 / R3: OFF" }, { canvas.showL3R3 }) {
             canvas.showL3R3 = !canvas.showL3R3; prefs.edit().putBoolean("show_l3r3", canvas.showL3R3).apply()
         }
-        val test = toggle({ if (testHud) "Test: ON" else "Test: OFF" }, { testHud }) {
+        var test = toggle({ if (testHud) "Test: ON" else "Test: OFF" }, { testHud }) {
             testHud = !testHud; prefs.edit().putBoolean("test_hud", testHud).apply(); applyHud()
         }
-        val spd = toggle({ if (macroSafe) "Macro Speed: Safe" else "Macro Speed: Normal" }, { macroSafe }) {
+        var spd = toggle({ if (macroSafe) "Macro Speed: Safe" else "Macro Speed: Normal" }, { macroSafe }) {
             macroSafe = !macroSafe; macro.stepMs = if (macroSafe) 32L else 22L; prefs.edit().putBoolean("macro_safe", macroSafe).apply()
         }
-        val edit = actionBtn("Edit Layout", 0xFF7AD7FF.toInt()) { closeModal(); canvas.editMode = true; showEditBar() }
-        val panic = actionBtn("Panic Reset", 0xFFFF5252.toInt()) { panicReset() }
+        var edit = actionBtn("Edit Layout", 0xFF7AD7FF.toInt()) { closeModal(); canvas.editMode = true; showEditBar() }
+        var panic = actionBtn("Panic Reset", 0xFFFF5252.toInt()) { panicReset() }
         t.addView(rowOf(turbo, ff)); t.addView(rowOf(l3, test)); t.addView(rowOf(spd, edit)); t.addView(rowOf(panic))
     }
 
@@ -2054,7 +2054,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         t.addView(neonSlider("Haptic / Vibration Strength", 0, 100, vibPct) { v, u ->
             vibPct = v; prefs.edit().putInt("vibration", v).apply(); livePreview(u) { onHapticTap() }
         })
-        val snd = toggle({ if (clickSound) "Click Sound: ON" else "Click Sound: OFF" }, { clickSound }) {
+        var snd = toggle({ if (clickSound) "Click Sound: ON" else "Click Sound: OFF" }, { clickSound }) {
             clickSound = !clickSound; prefs.edit().putBoolean("click_sound", clickSound).apply()
             if (clickSound) playClick(clickVol)
         }
@@ -2066,10 +2066,10 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     private fun buildThemesTab(t: LinearLayout) {
         t.addView(label("Pro Themes"))
-        val btns = mutableListOf<TextView>()
+        var btns = mutableListOf<TextView>()
         fun refThemes() { GamepadTheme.values().forEachIndexed { i, th -> btns[i].background = themeBtnBg(th, canvas.theme == th) } }
         GamepadTheme.values().forEachIndexed { i, th ->
-            val b = TextView(this).apply {
+            var b = TextView(this).apply {
                 text = th.title; setTextColor(th.btnTxt); textSize = 12f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
                 setPadding(dp(8), dp(14), dp(8), dp(14)); background = themeBtnBg(th, canvas.theme == th)
                 setOnClickListener { v ->
@@ -2081,7 +2081,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
             fx(b, 14); btns.add(b)
         }
         t.addView(rowOf(btns[0], btns[1])); t.addView(rowOf(btns[2], btns[3]))
-        val oled = toggle({ if (canvas.oledDim) "OLED Dim Mode: ON" else "OLED Dim Mode: OFF" }, { canvas.oledDim }) {
+        var oled = toggle({ if (canvas.oledDim) "OLED Dim Mode: ON" else "OLED Dim Mode: OFF" }, { canvas.oledDim }) {
             canvas.oledDim = !canvas.oledDim; prefs.edit().putBoolean("oled_dim", canvas.oledDim).apply()
         }
         t.addView(rowOf(oled))
@@ -2089,64 +2089,64 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     private fun buildArcadeUi(p: LinearLayout) {
         p.addView(label("Arcade Game / Edition (tap to select, tap again to deselect)"))
-        val gs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val gr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; gs.addView(gr); p.addView(gs)
-        val gChips = mutableMapOf<String, TextView>()
+        var gs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        var gr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; gs.addView(gr); p.addView(gs)
+        var gChips = mutableMapOf<String, TextView>()
 
-        val teamBox = vcol(); teamBox.visibility = if (gameId.isEmpty()) View.GONE else View.VISIBLE
+        var teamBox = vcol(); teamBox.visibility = if (gameId.isEmpty()) View.GONE else View.VISIBLE
         p.addView(teamBox)
 
         teamBox.addView(label("3-Player Team Picker (search to fill the active slot)"))
-        val slRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; teamBox.addView(slRow)
-        val slChips = mutableListOf<TextView>()
-        val search = EditText(this).apply {
+        var slRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; teamBox.addView(slRow)
+        var slChips = mutableListOf<TextView>()
+        var search = EditText(this).apply {
             hint = "Type a name (e.g. KYO, MAY, O. IORI)..."; setHintTextColor(0xFF8A96A8.toInt()); setTextColor(Color.WHITE); textSize = 12f
             setSingleLine(true); setPadding(dp(12), dp(7), dp(12), dp(7)); background = bg(0x22FFFFFF, 0x44FFFFFF, 12f)
         }
         teamBox.addView(search, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
-        val rsSc = HorizontalScrollView(this).apply { visibility = View.GONE; isHorizontalScrollBarEnabled = false }
-        val rsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; rsSc.addView(rsRow)
+        var rsSc = HorizontalScrollView(this).apply { visibility = View.GONE; isHorizontalScrollBarEnabled = false }
+        var rsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }; rsSc.addView(rsRow)
         teamBox.addView(rsSc, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
 
-        val cPanel = vcol().apply { visibility = View.GONE; setPadding(dp(10), dp(8), dp(10), dp(8)); background = bg(0x18FFFFFF, 0x33FFFFFF, 14f) }
-        val cBtn = actionBtn("+ Create / Edit Custom Macro", 0xFFFFB300.toInt()) {}
+        var cPanel = vcol().apply { visibility = View.GONE; setPadding(dp(10), dp(8), dp(10), dp(8)); background = bg(0x18FFFFFF, 0x33FFFFFF, 14f) }
+        var cBtn = actionBtn("+ Create / Edit Custom Macro", 0xFFFFB300.toInt()) {}
         teamBox.addView(cBtn, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         teamBox.addView(cPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
 
-        val mEdit = EditText(this).apply { hint = "D DF R D DF R+A"; setHintTextColor(0xFF8A96A8.toInt()); setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(10), dp(7), dp(10), dp(7)); background = bg(0x22000000, 0x44FFFFFF, 10f) }
-        val ssRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        var mEdit = EditText(this).apply { hint = "D DF R D DF R+A"; setHintTextColor(0xFF8A96A8.toInt()); setTextColor(Color.WHITE); textSize = 12f; setPadding(dp(10), dp(7), dp(10), dp(7)); background = bg(0x22000000, 0x44FFFFFF, 10f) }
+        var ssRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun refCustom() {
-            val sp = MoveCatalog.getGame(gameId) ?: return
-            val f = team[activeSlot]; if (f.isEmpty()) return
+            var sp = MoveCatalog.getGame(gameId) ?: return
+            var f = team[activeSlot]; if (f.isEmpty()) return
             mEdit.setText(getMacro(gameId, f, customSlot)); ssRow.removeAllViews()
-            sp.supers.forEachIndexed { idx, l -> if (l != null) { val ch = chip("$f $l") { customSlot = idx; refCustom() }; styleChip(ch, customSlot == idx); ssRow.addView(ch) } }
+            sp.supers.forEachIndexed { idx, l -> if (l != null) { var ch = chip("$f $l") { customSlot = idx; refCustom() }; styleChip(ch, customSlot == idx); ssRow.addView(ch) } }
         }
         cBtn.setOnClickListener { cPanel.visibility = if (cPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE; if (cPanel.visibility == View.VISIBLE) refCustom() }
-        val ssSc = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }; ssSc.addView(ssRow)
+        var ssSc = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }; ssSc.addView(ssRow)
         cPanel.addView(ssSc); cPanel.addView(mEdit, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
         cPanel.addView(TextView(this).apply { text = "Syntax: U D L R DF DB UF UB A B C D! AB BC CD AC BD ABC WAIT  |  L*30 = hold 30 steps  |  DF+B = together (last token stays held)"; setTextColor(0xFF90A4AE.toInt()); textSize = 10f; setPadding(0, dp(4), 0, dp(4)) })
-        val tkSc = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }; val tkRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for (tk in listOf("D", "DF", "R", "DB", "L", "U", "A", "B", "C", "D!", "AB", "BC", "CD", "AC", "BD", "WAIT")) tkRow.addView(chip(tk) { val cur = mEdit.text.toString().trim(); mEdit.setText(if (cur.isEmpty()) tk else "$cur $tk"); mEdit.setSelection(mEdit.text.length) })
+        var tkSc = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }; var tkRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (tk in listOf("D", "DF", "R", "DB", "L", "U", "A", "B", "C", "D!", "AB", "BC", "CD", "AC", "BD", "WAIT")) tkRow.addView(chip(tk) { var cur = mEdit.text.toString().trim(); mEdit.setText(if (cur.isEmpty()) tk else "$cur $tk"); mEdit.setSelection(mEdit.text.length) })
         tkSc.addView(tkRow); cPanel.addView(tkSc)
-        val br = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        var br = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         br.addView(actionBtn("Clear", 0xFF90A4AE.toInt()) { mEdit.setText("") })
-        br.addView(actionBtn("Test", 0xFF00E676.toInt()) { val q = mEdit.text.toString(); if (q.isNotBlank()) macro.play(q, canvas.facingLeft) })
+        br.addView(actionBtn("Test", 0xFF00E676.toInt()) { var q = mEdit.text.toString(); if (q.isNotBlank()) macro.play(q, canvas.facingLeft) })
         br.addView(actionBtn("Save", 0xFF7AD7FF.toInt()) { if (gameId.isNotEmpty() && team[activeSlot].isNotEmpty()) { prefs.edit().putString("cm_${gameId}_${team[activeSlot]}_$customSlot", mEdit.text.toString().trim()).apply(); syncFighter() } })
         cPanel.addView(br, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
 
         fun refSlots() { slChips.forEachIndexed { i, v -> v.text = "Slot ${i + 1}: ${team[i].ifEmpty { "-" }}"; styleChip(v, editTeamSlot == i) } }
         fun refRoster(q: String) {
             rsRow.removeAllViews()
-            val uq = q.trim().uppercase(); val spec = MoveCatalog.getGame(gameId)
+            var uq = q.trim().uppercase(); var spec = MoveCatalog.getGame(gameId)
             if (uq.isEmpty() || spec == null) { rsSc.visibility = View.GONE; return }
-            val hits = spec.roster.filter { it.contains(uq) }
+            var hits = spec.roster.filter { it.contains(uq) }
             rsSc.visibility = if (hits.isEmpty()) View.GONE else View.VISIBLE
             for (code in hits) {
-                val ch = chip(code) {
+                var ch = chip(code) {
                     // Fill the active slot, clear the search box and auto-advance Slot 1 -> Slot 2 -> Slot 3.
                     team[editTeamSlot] = code
                     prefs.edit().putString("team_${gameId}_$editTeamSlot", code).apply()
-                    val next = (editTeamSlot + 1).coerceAtMost(2)
+                    var next = (editTeamSlot + 1).coerceAtMost(2)
                     editTeamSlot = next; activeSlot = next
                     syncFighter(); saveSelection(); refSlots()
                     search.setText("")
@@ -2156,11 +2156,11 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
             }
         }
         for (i in 0..2) {
-            val sc = chip("Slot ${i + 1}") { editTeamSlot = i; activeSlot = i; syncFighter(); saveSelection(); refSlots(); refRoster(search.text.toString()); if (cPanel.visibility == View.VISIBLE) refCustom() }
+            var sc = chip("Slot ${i + 1}") { editTeamSlot = i; activeSlot = i; syncFighter(); saveSelection(); refSlots(); refRoster(search.text.toString()); if (cPanel.visibility == View.VISIBLE) refCustom() }
             slChips.add(sc); slRow.addView(sc)
         }
         for (g in MoveCatalog.games) {
-            val gc = chip(g.chip) {
+            var gc = chip(g.chip) {
                 if (gameId == g.id) {
                     gameId = ""; teamBox.visibility = View.GONE; search.setText("")
                 } else {
@@ -2185,47 +2185,47 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     private fun showEditBar() {
         hideEditBar()
         hudView?.visibility = View.GONE
-        val tint = canvas.theme.acc
+        var tint = canvas.theme.acc
 
-        val bar = LinearLayout(this).apply {
+        var bar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8))
             background = GradientDrawable().apply { setColor(0xE60D131F.toInt()); cornerRadius = dp(22).toFloat(); setStroke(dp(1), withAlpha(tint, 0x88)) }
         }
         // Left group: HUD stepper capsules
-        val size = stepperPill("Size", 50, 180, 100) { v -> canvas.updateSelectedScale(v / 100f) }
-        val opacity = stepperPill("Opacity", 20, 100, 94) { v -> canvas.updateSelectedAlpha(v / 100f) }
+        var size = stepperPill("Size", 50, 180, 100) { v -> canvas.updateSelectedScale(v / 100f) }
+        var opacity = stepperPill("Opacity", 20, 100, 94) { v -> canvas.updateSelectedAlpha(v / 100f) }
         editSizeSet = size.second; editOpacitySet = opacity.second
         bar.addView(size.first, LinearLayout.LayoutParams(dp(150), -2).apply { rightMargin = dp(8) })
         bar.addView(opacity.first, LinearLayout.LayoutParams(dp(158), -2))
         bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { leftMargin = dp(10) })
 
         // Right group: vector icons + actions
-        val grid = IconView(this, IconView.GRID).apply { background = pillBg(false, tint, 14) }
+        var grid = IconView(this, IconView.GRID).apply { background = pillBg(false, tint, 14) }
         fun refGrid() { grid.tint = if (canvas.gridEnabled) tint else Color.WHITE; grid.invalidate() }
         refGrid(); grid.setOnClickListener { canvas.gridEnabled = !canvas.gridEnabled; refGrid() }
         fx(grid, 14)
         bar.addView(grid, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(6) })
 
-        val hBtn = textPill("Hide") { }
+        var hBtn = textPill("Hide") { }
         hBtn.setOnClickListener { hBtn.text = if (canvas.toggleSelectedVisibility()) "Hide" else "Show" }
         editHideBtn = hBtn; bar.addView(hBtn, LinearLayout.LayoutParams(-2, dp(36)).apply { rightMargin = dp(6) })
 
-        val keysBtn = textPill("+ Keys") { toggleKeysMenu() }
+        var keysBtn = textPill("+ Keys") { toggleKeysMenu() }
         bar.addView(keysBtn, LinearLayout.LayoutParams(-2, dp(36)).apply { rightMargin = dp(6) })
 
-        val reset = IconView(this, IconView.RESET).apply { background = pillBg(false, 0xFFFFB300.toInt(), 14); tint = 0xFFFFB300.toInt() }
+        var reset = IconView(this, IconView.RESET).apply { background = pillBg(false, 0xFFFFB300.toInt(), 14); tint = 0xFFFFB300.toInt() }
         reset.setOnClickListener { canvas.resetCurrentLayoutDefaults() }; fx(reset, 14)
         bar.addView(reset, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(6) })
 
-        val cancel = IconView(this, IconView.CLOSE).apply { background = pillBg(false, 0xFFFF3B30.toInt(), 14); tint = 0xFFFF6B60.toInt() }
+        var cancel = IconView(this, IconView.CLOSE).apply { background = pillBg(false, 0xFFFF3B30.toInt(), 14); tint = 0xFFFF6B60.toInt() }
         cancel.setOnClickListener { canvas.cancelEditChanges(); hideEditBar() }; fx(cancel, 14)
         bar.addView(cancel, LinearLayout.LayoutParams(dp(36), dp(36)).apply { rightMargin = dp(6) })
 
-        val ok = IconView(this, IconView.CHECK).apply { background = pillBg(true, 0xFF00C853.toInt(), 14); tint = Color.WHITE }
+        var ok = IconView(this, IconView.CHECK).apply { background = pillBg(true, 0xFF00C853.toInt(), 14); tint = Color.WHITE }
         ok.setOnClickListener { canvas.saveEditChanges(); hideEditBar() }; fx(ok, 14)
         bar.addView(ok, LinearLayout.LayoutParams(dp(40), dp(36)))
 
-        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFillViewport = true; addView(bar, FrameLayout.LayoutParams(-1, -2)) }
+        var scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; isFillViewport = true; addView(bar, FrameLayout.LayoutParams(-1, -2)) }
         root.addView(scroll, FrameLayout.LayoutParams(-1, -2).apply { gravity = Gravity.TOP; topMargin = dp(10); leftMargin = dp(10); rightMargin = dp(10) })
         editBar = scroll
         canvas.getSelectedControl()?.let { onEditSelectionChanged(it) }
@@ -2241,15 +2241,15 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     /** Compact popup with toggles for AC, BD and ABC. */
     private fun toggleKeysMenu() {
         if (keysMenu != null) { root.removeView(keysMenu); keysMenu = null; return }
-        val card = vcol().apply {
+        var card = vcol().apply {
             setPadding(dp(10), dp(8), dp(10), dp(10)); background = frostedBg()
             alpha = 0f; scaleX = .94f; scaleY = .94f
         }
         card.addView(TextView(this).apply { text = "Extra keys"; setTextColor(0xFFB0BEC5.toInt()); textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(2), 0, 0, dp(4)) })
-        val ac = toggle({ if (canvas.showAc) "AC: ON" else "AC: OFF" }, { canvas.showAc }) { canvas.showAc = !canvas.showAc; prefs.edit().putBoolean("show_ac", canvas.showAc).apply() }
-        val bd = toggle({ if (canvas.showBd) "BD: ON" else "BD: OFF" }, { canvas.showBd }) { canvas.showBd = !canvas.showBd; prefs.edit().putBoolean("show_bd", canvas.showBd).apply() }
-        val abc = toggle({ if (canvas.showAbcButton) "ABC: ON" else "ABC: OFF" }, { canvas.showAbcButton }) {
-            val now = !canvas.showAbcButton
+        var ac = toggle({ if (canvas.showAc) "AC: ON" else "AC: OFF" }, { canvas.showAc }) { canvas.showAc = !canvas.showAc; prefs.edit().putBoolean("show_ac", canvas.showAc).apply() }
+        var bd = toggle({ if (canvas.showBd) "BD: ON" else "BD: OFF" }, { canvas.showBd }) { canvas.showBd = !canvas.showBd; prefs.edit().putBoolean("show_bd", canvas.showBd).apply() }
+        var abc = toggle({ if (canvas.showAbcButton) "ABC: ON" else "ABC: OFF" }, { canvas.showAbcButton }) {
+            var now = !canvas.showAbcButton
             prefs.edit().putInt("abc_${gameId.ifEmpty { "none" }}", if (now) 1 else 0).apply(); canvas.showAbcButton = now
         }
         card.addView(rowOf(ac, bd, abc))
@@ -2260,18 +2260,18 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     /** "Size [ - 100% + ]" style capsule: tap -/+ for 5% steps (with haptic tick) or drag the capsule to slide smoothly. */
     private fun stepperPill(name: String, min: Int, max: Int, start: Int, onValue: (Int) -> Unit): Pair<View, (Int) -> Unit> {
-        val tint = canvas.theme.acc
+        var tint = canvas.theme.acc
         var cur = start
-        val box = vcol().apply { setPadding(dp(8), dp(5), dp(8), dp(6)); background = pillBg(false, tint, 14) }
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val lbl = TextView(this).apply { text = name; setTextColor(0xFFB0BEC5.toInt()); textSize = 10.5f; typeface = Typeface.DEFAULT_BOLD }
-        val minus = TextView(this).apply { text = "-"; setTextColor(Color.WHITE); textSize = 17f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; background = bg(0x22FFFFFF, 0x33FFFFFF, 10f) }
-        val value = TextView(this).apply { text = "$cur%"; setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER }
-        val plus = TextView(this).apply { text = "+"; setTextColor(Color.WHITE); textSize = 17f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; background = bg(0x22FFFFFF, 0x33FFFFFF, 10f) }
-        val neon = NeonBar(this).apply { color = tint }
+        var box = vcol().apply { setPadding(dp(8), dp(5), dp(8), dp(6)); background = pillBg(false, tint, 14) }
+        var row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        var lbl = TextView(this).apply { text = name; setTextColor(0xFFB0BEC5.toInt()); textSize = 10.5f; typeface = Typeface.DEFAULT_BOLD }
+        var minus = TextView(this).apply { text = "-"; setTextColor(Color.WHITE); textSize = 17f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; background = bg(0x22FFFFFF, 0x33FFFFFF, 10f) }
+        var value = TextView(this).apply { text = "$cur%"; setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER }
+        var plus = TextView(this).apply { text = "+"; setTextColor(Color.WHITE); textSize = 17f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER; background = bg(0x22FFFFFF, 0x33FFFFFF, 10f) }
+        var neon = NeonBar(this).apply { color = tint }
         fun frac() = (cur - min).toFloat() / (max - min).toFloat()
         fun setValue(v: Int, notify: Boolean) {
-            val nv = v.coerceIn(min, max); cur = nv; value.text = "$nv%"; neon.progress = frac(); if (notify) onValue(nv)
+            var nv = v.coerceIn(min, max); cur = nv; value.text = "$nv%"; neon.progress = frac(); if (notify) onValue(nv)
         }
         neon.progress = frac()
         minus.setOnClickListener { setValue(cur - 5, true); onHapticTap() }
@@ -2283,7 +2283,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
         row.addView(plus, LinearLayout.LayoutParams(dp(24), dp(24)))
         box.addView(row); box.addView(neon, LinearLayout.LayoutParams(-1, dp(4)).apply { topMargin = dp(5) })
         var downX = 0f; var startVal = 0
-        val drag = View.OnTouchListener { v, e ->
+        var drag = View.OnTouchListener { v, e ->
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { downX = e.rawX; startVal = cur; v.parent?.requestDisallowInterceptTouchEvent(true) }
                 MotionEvent.ACTION_MOVE -> setValue(startVal + ((e.rawX - downX) / dp(3).toFloat()).toInt(), true)
@@ -2314,7 +2314,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     private fun closeModal() {
         hid?.cancelDiscovery(); unregisterBtReceiver(); btModalNearbyCol = null; btModalPairedCol = null
         settingsRefresh = null; settingsCard = null
-        val m = modal ?: return
+        var m = modal ?: return
         modal = null; modalLocked = false
         setBackgroundBlur(false)
         (m.getChildAt(0))?.animate()?.alpha(0f)?.scaleX(.94f)?.scaleY(.94f)?.setDuration(150L)?.start()
@@ -2344,7 +2344,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     )).apply { setLayerInset(1, dp(2), dp(2), dp(2), 0); if (Build.VERSION.SDK_INT >= 23) { setLayerGravity(1, Gravity.TOP); setLayerHeight(1, dp(10)) } }
 
     private fun glassCard(wDp: Int): FrameLayout {
-        val mw = (resources.displayMetrics.widthPixels * .94f).toInt()
+        var mw = (resources.displayMetrics.widthPixels * .94f).toInt()
         return FrameLayout(this).apply {
             background = frostedBg(); setPadding(dp(14), dp(12), dp(14), dp(12)); isClickable = true
             layoutParams = FrameLayout.LayoutParams(minOf(dp(wDp), mw), -2).apply { gravity = Gravity.CENTER; topMargin = dp(10); bottomMargin = dp(10) }
@@ -2367,14 +2367,14 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
             false
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(rDp).toFloat() }
+            var mask = GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = dp(rDp).toFloat() }
             v.foreground = RippleDrawable(ColorStateList.valueOf(withAlpha(canvas.theme.acc, 0x77)), null, mask)
         }
         return v
     }
 
     private fun chip(l: String, oc: () -> Unit): TextView {
-        val tv = TextView(this).apply {
+        var tv = TextView(this).apply {
             text = l; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; setPadding(dp(12), dp(7), dp(12), dp(7)); setOnClickListener { oc() }
             layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) }
         }
@@ -2390,7 +2390,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     }
 
     private fun actionBtn(l: String, col: Int, oc: () -> Unit): TextView {
-        val tv = TextView(this).apply {
+        var tv = TextView(this).apply {
             text = l; setTextColor(col); textSize = 12.5f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
             setPadding(dp(12), dp(9), dp(12), dp(9)); background = pillBg(false, col, 14); setOnClickListener { oc() }
             layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(6) }
@@ -2408,7 +2408,7 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
     private fun rowOf(vararg vs: View) = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; vs.forEach { addView(cell(it)) } }
 
     private fun toggle(labelFn: () -> String, isOn: () -> Boolean, flip: () -> Unit): TextView {
-        val tv = chip("") {}
+        var tv = chip("") {}
         fun ref() { tv.text = labelFn(); styleChip(tv, isOn()) }
         tv.setOnClickListener { flip(); ref() }
         ref()
@@ -2423,11 +2423,11 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     /** Glossy glass pill: vertical gradient, thin rim and a top highlight. */
     private fun pillBg(sel: Boolean, tint: Int, rDp: Int): Drawable {
-        val r = dp(rDp).toFloat()
-        val base = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, if (sel) intArrayOf(lighten(tint, .3f), tint) else intArrayOf(0x3AFFFFFF, 0x14FFFFFF)).apply {
+        var r = dp(rDp).toFloat()
+        var base = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, if (sel) intArrayOf(lighten(tint, .3f), tint) else intArrayOf(0x3AFFFFFF, 0x14FFFFFF)).apply {
             cornerRadius = r; setStroke(dp(1), if (sel) withAlpha(lighten(tint, .45f), 0xDD) else 0x44FFFFFF)
         }
-        val gloss = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(if (sel) 0x55FFFFFF else 0x30FFFFFF, 0x00FFFFFF)).apply {
+        var gloss = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(if (sel) 0x55FFFFFF else 0x30FFFFFF, 0x00FFFFFF)).apply {
             cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         }
         return LayerDrawable(arrayOf<Drawable>(base, gloss)).apply {
@@ -2438,54 +2438,54 @@ class MainActivity : Activity(), GamepadCanvasView.Listener {
 
     /** Self-colored theme selector: its own background, neon border (with glow ring when selected) and text color. */
     private fun themeBtnBg(t: GamepadTheme, sel: Boolean): Drawable {
-        val base = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(lighten(t.btnBg, .08f), t.btnBg)).apply {
+        var base = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(lighten(t.btnBg, .08f), t.btnBg)).apply {
             cornerRadius = dp(14).toFloat()
             setStroke(dp(if (sel) 2 else 1), if (sel) t.btnStroke else withAlpha(t.btnStroke, 0x99))
         }
         if (!sel) return base
-        val glow = GradientDrawable().apply { setColor(Color.TRANSPARENT); cornerRadius = dp(16).toFloat(); setStroke(dp(4), withAlpha(t.btnStroke, 0x55)) }
+        var glow = GradientDrawable().apply { setColor(Color.TRANSPARENT); cornerRadius = dp(16).toFloat(); setStroke(dp(4), withAlpha(t.btnStroke, 0x55)) }
         return LayerDrawable(arrayOf<Drawable>(glow, base)).apply { setLayerInset(1, dp(3), dp(3), dp(3), dp(3)) }
     }
 
     private fun sliderTrack(): Drawable {
-        val acc = canvas.theme.acc; val h = dp(8); val gh = dp(14)
-        val back = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = h / 2f; setStroke(dp(1), 0x44FFFFFF) }
-        val glow = GradientDrawable().apply { setColor(withAlpha(acc, 0x44)); cornerRadius = gh / 2f }
-        val fill = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(darken(acc, .25f), acc, lighten(acc, .35f))).apply { cornerRadius = h / 2f }
-        val fillStack = LayerDrawable(arrayOf<Drawable>(glow, fill)).apply {
+        var acc = canvas.theme.acc; var h = dp(8); var gh = dp(14)
+        var back = GradientDrawable().apply { setColor(0x33FFFFFF); cornerRadius = h / 2f; setStroke(dp(1), 0x44FFFFFF) }
+        var glow = GradientDrawable().apply { setColor(withAlpha(acc, 0x44)); cornerRadius = gh / 2f }
+        var fill = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(darken(acc, .25f), acc, lighten(acc, .35f))).apply { cornerRadius = h / 2f }
+        var fillStack = LayerDrawable(arrayOf<Drawable>(glow, fill)).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) { setLayerHeight(0, gh); setLayerHeight(1, h); setLayerGravity(0, Gravity.CENTER_VERTICAL); setLayerGravity(1, Gravity.CENTER_VERTICAL) }
         }
-        val clip = ClipDrawable(fillStack, Gravity.START, ClipDrawable.HORIZONTAL)
-        val ld = LayerDrawable(arrayOf<Drawable>(back, clip))
+        var clip = ClipDrawable(fillStack, Gravity.START, ClipDrawable.HORIZONTAL)
+        var ld = LayerDrawable(arrayOf<Drawable>(back, clip))
         ld.setId(0, android.R.id.background); ld.setId(1, android.R.id.progress)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) { ld.setLayerHeight(0, h); ld.setLayerGravity(0, Gravity.CENTER_VERTICAL); ld.setLayerHeight(1, gh); ld.setLayerGravity(1, Gravity.CENTER_VERTICAL) }
         return ld
     }
 
     private fun sliderThumb(): Drawable {
-        val acc = canvas.theme.acc; val big = dp(26); val inner = dp(18)
-        val halo = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(withAlpha(acc, 0x55)); setSize(big, big) }
-        val knob = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.WHITE, lighten(acc, .55f))).apply { shape = GradientDrawable.OVAL; setStroke(dp(2), acc); setSize(inner, inner) }
+        var acc = canvas.theme.acc; var big = dp(26); var inner = dp(18)
+        var halo = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(withAlpha(acc, 0x55)); setSize(big, big) }
+        var knob = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Color.WHITE, lighten(acc, .55f))).apply { shape = GradientDrawable.OVAL; setStroke(dp(2), acc); setSize(inner, inner) }
         return LayerDrawable(arrayOf<Drawable>(halo, knob)).apply { setLayerInset(1, dp(4), dp(4), dp(4), dp(4)) }
     }
 
     /** PUBG / COD style slider: thick glossy track, glowing neon fill, glowing thumb and a live percentage badge. */
     private fun neonSlider(lbl: String, min: Int, max: Int, cur: Int, onChange: (Int, Boolean) -> Unit): LinearLayout {
-        val acc = canvas.theme.acc
-        val box = vcol().apply { setPadding(dp(2), dp(8), dp(2), 0) }
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val tv = TextView(this).apply { text = lbl; setTextColor(0xFFE0E6F0.toInt()); textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD }
-        val badge = TextView(this).apply {
+        var acc = canvas.theme.acc
+        var box = vcol().apply { setPadding(dp(2), dp(8), dp(2), 0) }
+        var top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        var tv = TextView(this).apply { text = lbl; setTextColor(0xFFE0E6F0.toInt()); textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD }
+        var badge = TextView(this).apply {
             text = "$cur%"; setTextColor(onAcc()); textSize = 11f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
             setPadding(dp(9), dp(2), dp(9), dp(2)); minWidth = dp(48); background = pillBg(true, acc, 10)
         }
         top.addView(tv, LinearLayout.LayoutParams(0, -2, 1f)); top.addView(badge, LinearLayout.LayoutParams(-2, -2))
-        val sb = SeekBar(this).apply {
+        var sb = SeekBar(this).apply {
             this.max = max - min; progress = (cur - min).coerceIn(0, max - min)
             progressDrawable = sliderTrack(); thumb = sliderThumb(); splitTrack = false
             setPadding(dp(13), dp(6), dp(13), dp(6))
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { val v = p + min; badge.text = "$v%"; onChange(v, u) }
+                override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { var v = p + min; badge.text = "$v%"; onChange(v, u) }
                 override fun onStartTrackingTouch(s: SeekBar?) = Unit
                 override fun onStopTrackingTouch(s: SeekBar?) = Unit
             })
@@ -2510,13 +2510,13 @@ class NeonBar(ctx: Context) : View(ctx) {
     var color = Color.CYAN
     var progress = 0f
         set(v) { field = v.coerceIn(0f, 1f); invalidate() }
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rf = RectF()
+    private var p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var rf = RectF()
     override fun onDraw(c: Canvas) {
-        val w = width.toFloat(); val h = height.toFloat(); val r = h / 2f
+        var w = width.toFloat(); var h = height.toFloat(); var r = h / 2f
         p.color = 0x33FFFFFF; rf.set(0f, 0f, w, h); c.drawRoundRect(rf, r, r, p)
         if (progress > 0f) {
-            val fw = (w * progress).coerceAtLeast(h)
+            var fw = (w * progress).coerceAtLeast(h)
             p.color = Color.argb(0x55, Color.red(color), Color.green(color), Color.blue(color)); rf.set(0f, -h * .6f, fw, h * 1.6f); c.drawRoundRect(rf, r * 2f, r * 2f, p)
             p.color = color; rf.set(0f, 0f, fw, h); c.drawRoundRect(rf, r, r, p)
         }
@@ -2526,11 +2526,11 @@ class NeonBar(ctx: Context) : View(ctx) {
 /** Crisp vector toolbar icons (grid, reset, close, check) drawn with paths. */
 class IconView(ctx: Context, private val kind: Int) : View(ctx) {
     var tint = Color.WHITE
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
-    private val path = Path()
-    private val rf = RectF()
+    private var p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
+    private var path = Path()
+    private var rf = RectF()
     override fun onDraw(c: Canvas) {
-        val cx = width / 2f; val cy = height / 2f; val u = minOf(width, height) / 24f
+        var cx = width / 2f; var cy = height / 2f; var u = minOf(width, height) / 24f
         p.color = tint; p.strokeWidth = 2.1f * u
         path.reset()
         when (kind) {
@@ -2539,10 +2539,10 @@ class IconView(ctx: Context, private val kind: Int) : View(ctx) {
                 path.moveTo(cx, cy - 6.5f * u); path.lineTo(cx, cy + 6.5f * u); path.moveTo(cx - 6.5f * u, cy); path.lineTo(cx + 6.5f * u, cy); c.drawPath(path, p)
             }
             RESET -> {
-                val r = 6.5f * u; rf.set(cx - r, cy - r, cx + r, cy + r)
+                var r = 6.5f * u; rf.set(cx - r, cy - r, cx + r, cy + r)
                 c.drawArc(rf, -40f, 290f, false, p)
-                val th = Math.toRadians(250.0); val ex = cx + r * Math.cos(th).toFloat(); val ey = cy + r * Math.sin(th).toFloat()
-                val tx = -Math.sin(th).toFloat(); val ty = Math.cos(th).toFloat(); val nx = Math.cos(th).toFloat(); val ny = Math.sin(th).toFloat()
+                var th = Math.toRadians(250.0); var ex = cx + r * Math.cos(th).toFloat(); var ey = cy + r * Math.sin(th).toFloat()
+                var tx = -Math.sin(th).toFloat(); var ty = Math.cos(th).toFloat(); var nx = Math.cos(th).toFloat(); var ny = Math.sin(th).toFloat()
                 path.moveTo(ex - tx * 3.4f * u + nx * 3f * u, ey - ty * 3.4f * u + ny * 3f * u); path.lineTo(ex, ey); path.lineTo(ex - tx * 3.4f * u - nx * 3f * u, ey - ty * 3.4f * u - ny * 3f * u)
                 c.drawPath(path, p)
             }
@@ -2555,7 +2555,7 @@ class IconView(ctx: Context, private val kind: Int) : View(ctx) {
             }
         }
     }
-    companion object { const val GRID = 0; const val RESET = 1; const val CLOSE = 2; const val CHECK = 3 }
+    companion object { const var GRID = 0; const var RESET = 1; const var CLOSE = 2; const var CHECK = 3 }
 }
 '''
 
